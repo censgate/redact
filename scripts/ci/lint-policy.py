@@ -50,7 +50,14 @@ def diagnostics(stdout):
         pkg_id, _, frag = msg["package_id"].partition("#")
         pkg = frag.split("@")[0] if "@" in frag else pkg_id.rstrip("/").rsplit("/", 1)[-1]
         span = spans[0]
-        key = (code, span["file_name"], span["line_start"])
+        key = (
+            code,
+            span["file_name"],
+            span["line_start"],
+            span["column_start"],
+            span["line_end"],
+            span["column_end"],
+        )
         if key in seen:
             continue
         seen.add(key)
