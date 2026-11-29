@@ -49,6 +49,8 @@ CREATE_TABLE_RE = re.compile(
     rf"^CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({QNAME})",
     re.I,
 )
+# Names may be quoted, or shell-escaped quoted (\\"name\\") inside a double-quoted psql -c.
+PREBUILD_RE = re.compile(r'CREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(\\?"[^"\\]+\\?"|[A-Za-z_][\w$]*)\s+ON\s', re.I)
 PARTITION_BY_RE = re.compile(r"\)\s*PARTITION\s+BY\b", re.I)
 CREATE_INDEX_RE = re.compile(
     rf"^CREATE\s+(UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(IF\s+NOT\s+EXISTS\s+)?(?:({QNAME})\s+)?ON\s+(?:ONLY\s+)?({QNAME})",
@@ -278,7 +280,7 @@ def lint(sql: str, path: str, root: pathlib.Path, history: History) -> list[Find
                 bad("MIG003", st.line, f"index on existing table {table} must be named, use IF NOT EXISTS and be prebuilt concurrently")
                 continue
             partitioned = table in history.partitioned
-            if not prebuilt(norm(index), unique, partitioned, prebuild_scripts, root):
+            if not prebuilt(index, unique, partitioned, prebuild_scripts, root):
                 kind = "UNIQUE " if unique else ""
                 how = (
                     f"runs CREATE {kind}INDEX CONCURRENTLY IF NOT EXISTS {norm(index)}_<partition> on every partition "
@@ -321,20 +323,25 @@ def lint(sql: str, path: str, root: pathlib.Path, history: History) -> list[Find
     return findings
 
 
+def fold(ident: str) -> str:
+    """Postgres identifier folding: quoted names keep their case, unquoted ones are lowercased."""
+    if '"' in ident:
+        return ident.replace("\\", "").strip('"')
+    return ident.lower()
+
+
 def prebuilt(index: str, unique: bool, partitioned: bool, scripts: list[str], root: pathlib.Path) -> bool:
-    # IF NOT EXISTS skips on the name alone, so the prebuild must match uniqueness.
+    # IF NOT EXISTS skips on the name alone, so the prebuild must match uniqueness and the folded name.
     # A partitioned parent cannot be built CONCURRENTLY; its partitions are, as <index>_<suffix>.
-    kind = r"UNIQUE\s+" if unique else ""
-    # Names may be quoted, or shell-escaped quoted (\"name\") inside a double-quoted psql -c.
-    q = r'(?:\\?")?'
-    name = rf"{q}{re.escape(index)}_\S+\s+ON\s" if partitioned else rf"{q}{re.escape(index)}{q}\s"
-    pat = re.compile(rf"CREATE\s+{kind}INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+{name}", re.I)
+    want = fold(index)
     for rel in scripts:
         p = (root / rel).resolve()
         if root.resolve() not in p.parents or not p.is_file():
             continue
-        if pat.search(p.read_text(encoding="utf-8")):
-            return True
+        for m in PREBUILD_RE.finditer(p.read_text(encoding="utf-8")):
+            got = fold(m.group(2))
+            if bool(m.group(1)) == unique and (got.startswith(want + "_") if partitioned else got == want):
+                return True
     return False
 
 
