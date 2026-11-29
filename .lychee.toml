@@ -28,6 +28,8 @@ exclude = [
   '^https://github\.com/[^/]+/redact/discussions',
   # GitHub pull request URLs (private or deleted heads 404).
   '^https://github\.com/[^/]+/[^/]+/pull/',
+  # Release tag URLs 404 until create-release-tag runs after the release PR merges.
+  '^https://github\.com/[^/]+/redact/releases/tag/',
 ]
 
 exclude_path = [
