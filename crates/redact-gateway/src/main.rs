@@ -18,9 +18,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use redact_gateway::config::{env as config_env, ConfigSourceKind, ResolvedConfig};
+#[cfg(unix)]
 use redact_gateway::server::reload_config;
 use redact_gateway::GatewayServer;
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(unix)]
+use tracing::warn;
 
 /// OpenAI-compatible privacy gateway.
 ///
