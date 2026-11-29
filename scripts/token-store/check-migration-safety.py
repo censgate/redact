@@ -49,6 +49,7 @@ CREATE_TABLE_RE = re.compile(
     rf"^CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({QNAME})",
     re.I,
 )
+PARTITION_BY_RE = re.compile(r"\)\s*PARTITION\s+BY\b", re.I)
 CREATE_INDEX_RE = re.compile(
     rf"^CREATE\s+(UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(IF\s+NOT\s+EXISTS\s+)?(?:({QNAME})\s+)?ON\s+(?:ONLY\s+)?({QNAME})",
     re.I,
@@ -173,13 +174,19 @@ def default_expr(coldef: str) -> str | None:
 
 @dataclasses.dataclass
 class History:
-    """NOT NULL checks added NOT VALID by earlier migrations, keyed (table, constraint) -> column."""
+    """Tables and NOT VALID NOT NULL checks ((table, constraint) -> column) from the baseline and earlier migrations."""
 
     not_valid: dict[tuple[str, str], str] = dataclasses.field(default_factory=dict)
     validated: set[tuple[str, str]] = dataclasses.field(default_factory=set)
+    tables: set[str] = dataclasses.field(default_factory=set)
+    partitioned: set[str] = dataclasses.field(default_factory=set)
 
     def absorb(self, sql: str) -> None:
         for st in statements(sql):
+            if m := CREATE_TABLE_RE.match(st.text):
+                self.tables.add(norm(m.group(1)))
+                if PARTITION_BY_RE.search(st.text):
+                    self.partitioned.add(norm(m.group(1)))
             self.apply(st.text, add_checks=True)
 
     def apply(self, text: str, add_checks: bool) -> None:
@@ -256,7 +263,9 @@ def lint(sql: str, path: str, root: pathlib.Path, history: History) -> list[Find
     for st in stmts:
         text = st.text
         if m := CREATE_TABLE_RE.match(text):
-            created.add(norm(m.group(1)))
+            # IF NOT EXISTS on a table that already exists is a no-op, not a new table.
+            if norm(m.group(1)) not in history.tables:
+                created.add(norm(m.group(1)))
             continue
         if CONCURRENTLY_RE.search(text):
             bad("MIG004", st.line, "CONCURRENTLY cannot run inside the migration transaction; prebuild it in an operator script (MIG003)")
@@ -268,13 +277,16 @@ def lint(sql: str, path: str, root: pathlib.Path, history: History) -> list[Find
             if not index or not ifne:
                 bad("MIG003", st.line, f"index on existing table {table} must be named, use IF NOT EXISTS and be prebuilt concurrently")
                 continue
-            if not prebuilt(norm(index), unique, prebuild_scripts, root):
-                bad(
-                    "MIG003",
-                    st.line,
-                    f"index {norm(index)} on existing table {table}: add `-- migration-lint: prebuilt-by <script>` "
-                    f"naming a script that runs CREATE {'UNIQUE ' if unique else ''}INDEX CONCURRENTLY IF NOT EXISTS {norm(index)}",
+            partitioned = table in history.partitioned
+            if not prebuilt(norm(index), unique, partitioned, prebuild_scripts, root):
+                kind = "UNIQUE " if unique else ""
+                how = (
+                    f"runs CREATE {kind}INDEX CONCURRENTLY IF NOT EXISTS {norm(index)}_<partition> on every partition "
+                    "(the parent cannot be built concurrently; this CREATE INDEX then attaches them)"
+                    if partitioned
+                    else f"runs CREATE {kind}INDEX CONCURRENTLY IF NOT EXISTS {norm(index)}"
                 )
+                bad("MIG003", st.line, f"index {norm(index)} on existing table {table}: add `-- migration-lint: prebuilt-by <script>` naming a script that {how}")
             continue
         m = ALTER_TABLE_RE.match(text)
         if not m:
@@ -309,10 +321,12 @@ def lint(sql: str, path: str, root: pathlib.Path, history: History) -> list[Find
     return findings
 
 
-def prebuilt(index: str, unique: bool, scripts: list[str], root: pathlib.Path) -> bool:
+def prebuilt(index: str, unique: bool, partitioned: bool, scripts: list[str], root: pathlib.Path) -> bool:
     # IF NOT EXISTS skips on the name alone, so the prebuild must match uniqueness.
+    # A partitioned parent cannot be built CONCURRENTLY; its partitions are, as <index>_<suffix>.
     kind = r"UNIQUE\s+" if unique else ""
-    pat = re.compile(rf"CREATE\s+{kind}INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+\"?{re.escape(index)}\"?\s", re.I)
+    name = rf"{re.escape(index)}_\S+\s+ON\s" if partitioned else rf"\"?{re.escape(index)}\"?\s"
+    pat = re.compile(rf"CREATE\s+{kind}INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+{name}", re.I)
     for rel in scripts:
         p = (root / rel).resolve()
         if root.resolve() not in p.parents or not p.is_file():
