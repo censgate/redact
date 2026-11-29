@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Gateway pre-import legacy KV v2 history guards return HTTP 409 with the
+  distinct `token_store_legacy_history` error type and content-free message.
+  No unverifiable history is imported or written; indexed integrity and
+  frozen-source cleanup failures retain `token_store_integrity`. Indexed RED
+  telemetry and fatal maintenance classification use `legacy_history`.
+
 ### Added
 
 - `redact-gateway maintain-token-store`: bounded expiry-maintenance worker for

@@ -339,7 +339,10 @@ impl Kv2Store {
 
             match api::exec_with_result(&inner.client, endpoint).await {
                 Ok(res) => break res,
-                Err(ClientError::APIError { code: 404, .. }) => {
+                Err(err)
+                    if matches!(err, ClientError::APIError { code: 404, .. })
+                        || (verify_missing && is_deleted_snapshot(&err)) =>
+                {
                     // A deleted latest version with surviving metadata cannot
                     // safely be interpreted as an empty source namespace.
                     if verify_missing {
@@ -353,9 +356,7 @@ impl Kv2Store {
                                     retry_missing = false;
                                     continue;
                                 }
-                                return Err(TokenMapError::Indexed(
-                                    redact_token_store::Error::Integrity,
-                                ));
+                                return Err(TokenMapError::LegacyHistory);
                             }
                             Err(ClientError::APIError { code: 404, .. }) => {}
                             Err(err) => return Err(map_client_error(err)),
@@ -467,7 +468,7 @@ impl TokenMapStore for Kv2Store {
                     || metadata.oldest_version > 1
                     || metadata.versions.len() != cas as usize
                 {
-                    return Err(TokenMapError::Indexed(redact_token_store::Error::Integrity));
+                    return Err(TokenMapError::LegacyHistory);
                 }
                 let current: std::collections::HashMap<_, _> =
                     entry.mappings.iter().map(|m| (&m.token, m)).collect();
@@ -482,7 +483,7 @@ impl TokenMapStore for Kv2Store {
                                 || new.sealed_value != old.sealed_value
                         })
                     }) {
-                        return Err(TokenMapError::Indexed(redact_token_store::Error::Integrity));
+                        return Err(TokenMapError::LegacyHistory);
                     }
                 }
             }
@@ -516,7 +517,17 @@ impl TokenMapStore for Kv2Store {
     async fn clear_frozen(&self, tenant: &str, session: &str) -> Result<(), TokenMapError> {
         let path = self.path(tenant, session);
         for attempt in 1..=PUT_CAS_ATTEMPTS {
-            let (mut entry, cas) = self.read_snapshot(&path, true).await?;
+            // Cleanup runs after import: missing frozen data is an integrity
+            // failure, never a reason to roll a legacy context forward.
+            let (mut entry, cas) =
+                self.read_snapshot(&path, true)
+                    .await
+                    .map_err(|err| match err {
+                        TokenMapError::LegacyHistory => {
+                            TokenMapError::Indexed(redact_token_store::Error::Integrity)
+                        }
+                        err => err,
+                    })?;
             if !entry.frozen {
                 return Err(TokenMapError::Indexed(redact_token_store::Error::Integrity));
             }
@@ -824,6 +835,30 @@ fn version_to_cas(version: u64) -> Result<u32, TokenMapError> {
     })
 }
 
+// OpenBao can return a 404 tombstone with data/metadata but no `errors` field.
+// vaultrs wraps that as a REST error. Recognize only a decoded deletion marker;
+// every other REST or decoding failure keeps its existing classification.
+fn is_deleted_snapshot(err: &ClientError) -> bool {
+    let ClientError::RestClientError {
+        source:
+            rustify::errors::ClientError::ServerResponseError {
+                code: 404,
+                content: Some(body),
+            },
+    } = err
+    else {
+        return false;
+    };
+    serde_json::from_str::<api::EndpointResult<ReadSecretResponse>>(body)
+        .ok()
+        .and_then(|response| response.data)
+        .is_some_and(|response| {
+            response.data.is_null()
+                && response.metadata.version > 0
+                && (response.metadata.destroyed || !response.metadata.deletion_time.is_empty())
+        })
+}
+
 fn is_cas_conflict(err: &ClientError) -> bool {
     match err {
         ClientError::APIError { code: 400, errors } => errors
@@ -857,6 +892,51 @@ mod tests {
             assert!(d >= Duration::from_millis(5));
             assert!(d < Duration::from_millis(200));
         }
+    }
+
+    #[test]
+    fn deleted_latest_tombstone_requires_decoded_deletion_metadata() {
+        let deleted = ClientError::RestClientError {
+            source: rustify::errors::ClientError::ServerResponseError {
+                code: 404,
+                content: Some(
+                    serde_json::json!({
+                        "request_id": "synthetic",
+                        "lease_id": "",
+                        "renewable": false,
+                        "lease_duration": 0,
+                        "data": {
+                            "data": null,
+                            "metadata": {
+                                "created_time": "synthetic",
+                                "deletion_time": "synthetic",
+                                "version": 1,
+                                "destroyed": false,
+                                "custom_metadata": null
+                            }
+                        }
+                    })
+                    .to_string(),
+                ),
+            },
+        };
+        assert!(is_deleted_snapshot(&deleted));
+
+        let ordinary_not_found = ClientError::RestClientError {
+            source: rustify::errors::ClientError::ServerResponseError {
+                code: 404,
+                content: Some(serde_json::json!({"errors": []}).to_string()),
+            },
+        };
+        assert!(!is_deleted_snapshot(&ordinary_not_found));
+
+        let malformed = ClientError::RestClientError {
+            source: rustify::errors::ClientError::ServerResponseError {
+                code: 404,
+                content: Some("not-json".into()),
+            },
+        };
+        assert!(!is_deleted_snapshot(&malformed));
     }
 
     #[test]

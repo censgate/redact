@@ -547,10 +547,77 @@ async fn erasure_contract(target: Arc<dyn TokenStore>) {
             }
             _ => {}
         }
-        assert!(
-            source.freeze(&auth.tenant, &key).await.is_err(),
-            "{case} must remain ineligible for identity import"
+        let metadata_before: serde_json::Value = client
+            .get(url("metadata"))
+            .header("X-Vault-Token", credential.trim())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        // Only the existing pre-import guards are legacy-history outcomes.
+        // Destroyed older data still fails its version read; malformed data
+        // still fails decoding. Neither backend failure is reclassified.
+        let legacy_history = matches!(case, "pruned" | "rebound" | "deleted_latest");
+        let freeze_error = source.freeze(&auth.tenant, &key).await.err().unwrap();
+        assert_eq!(
+            matches!(
+                freeze_error,
+                redact_gateway::vault::TokenMapError::LegacyHistory
+            ),
+            legacy_history,
+            "{case}"
         );
+        for (route, text) in [
+            ("/v1/redact", "fixture@example.invalid"),
+            ("/v1/restore", "[PERSON_1]"),
+        ] {
+            let response = post_json_with_headers(
+                router.clone(),
+                route,
+                json!({"text":text,"vault":{"context_id":context}}),
+                &headers,
+            )
+            .await;
+            assert_eq!(
+                response.status,
+                if legacy_history {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                },
+                "{case} {route}"
+            );
+            assert_eq!(
+                response.json()["error"]["type"],
+                if legacy_history {
+                    "token_store_legacy_history"
+                } else {
+                    "token_store_unavailable"
+                },
+                "{case} {route}"
+            );
+            if legacy_history {
+                assert_eq!(
+                    response.json()["error"]["message"],
+                    "legacy token history cannot be verified"
+                );
+            }
+            assert_eq!(
+                state
+                    .tokens
+                    .indexed()
+                    .unwrap()
+                    .maintenance_state(&auth.tenant, &key)
+                    .await
+                    .unwrap(),
+                redact_gateway::vault::indexed::MaintenanceState::NotImported,
+                "failed preparation must leave the target context absent"
+            );
+        }
         let present = post_json_with_headers(
             router.clone(),
             "/v1/vault/context/verify",
@@ -560,6 +627,21 @@ async fn erasure_contract(target: Arc<dyn TokenStore>) {
         .await;
         assert_eq!(present.status, StatusCode::OK);
         assert_eq!(present.json()["state"], "present");
+        let metadata_after: serde_json::Value = client
+            .get(url("metadata"))
+            .header("X-Vault-Token", credential.trim())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            metadata_after["data"], metadata_before["data"],
+            "failed preparation must not write or change legacy versions"
+        );
         let mut interrupted = state.clone();
         interrupted.tokens = Arc::new(
             IndexedStore::new(

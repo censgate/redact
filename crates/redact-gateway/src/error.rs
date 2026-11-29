@@ -20,6 +20,9 @@ pub enum GatewayError {
     /// Typed storage outcomes; deterministic failures must not trigger retries.
     #[error(transparent)]
     TokenStore(#[from] redact_token_store::Error),
+    /// Legacy source history was rejected before identity import.
+    #[error("legacy token history cannot be verified")]
+    TokenStoreLegacyHistory,
     /// The request body could not be understood.
     #[error("invalid request: {0}")]
     InvalidRequest(String),
@@ -66,6 +69,7 @@ impl GatewayError {
                 redact_token_store::Error::Integrity => StatusCode::CONFLICT,
             },
             Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+            Self::TokenStoreLegacyHistory => StatusCode::CONFLICT,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::PolicyBlocked(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -87,6 +91,7 @@ impl GatewayError {
                 redact_token_store::Error::Integrity => "token_store_integrity",
             },
             Self::InvalidRequest(_) => "invalid_request_error",
+            Self::TokenStoreLegacyHistory => "token_store_legacy_history",
             Self::Unauthorized(_) => "authentication_error",
             Self::Forbidden(_) => "permission_error",
             Self::PolicyBlocked(_) => "policy_violation",
@@ -107,6 +112,7 @@ impl From<crate::vault::TokenMapError> for GatewayError {
     fn from(err: crate::vault::TokenMapError) -> Self {
         match err {
             crate::vault::TokenMapError::Indexed(err) => Self::TokenStore(err),
+            crate::vault::TokenMapError::LegacyHistory => Self::TokenStoreLegacyHistory,
             err => Self::DependencyUnavailable(format!("token map operation failed: {err}")),
         }
     }
@@ -129,6 +135,34 @@ impl From<anyhow::Error> for GatewayError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_history_is_a_distinct_content_free_conflict() {
+        for (error, kind, message) in [
+            (
+                crate::vault::TokenMapError::LegacyHistory,
+                "token_store_legacy_history",
+                "legacy token history cannot be verified",
+            ),
+            (
+                crate::vault::TokenMapError::Indexed(redact_token_store::Error::Integrity),
+                "token_store_integrity",
+                "token integrity check failed",
+            ),
+        ] {
+            let gateway = GatewayError::from(error);
+            assert_eq!(gateway.status(), StatusCode::CONFLICT);
+            assert_eq!(gateway.error_type(), kind);
+            let response = gateway.into_response();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"]["type"], kind);
+            assert_eq!(body["error"]["message"], message);
+        }
+    }
 
     #[test]
     fn typed_storage_errors_survive_gateway_boundary() {

@@ -34,6 +34,9 @@ pub enum TokenMapError {
     /// Content-free typed failures from purpose-built storage.
     #[error(transparent)]
     Indexed(#[from] redact_token_store::Error),
+    /// Pre-import legacy source history cannot prove cumulative token identity.
+    #[error("legacy token history cannot be verified")]
+    LegacyHistory,
     /// The configured backend cannot be reached or constructed.
     #[error("token map backend is unavailable: {0}")]
     Unavailable(String),

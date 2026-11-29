@@ -161,6 +161,13 @@ Example filter: `CENSGATE_TRACE_FILTER=redact_gateway=info,tower_http=info`.
 
 HTTP duration histograms use the spec-advised explicit bucket boundaries: `0.005` … `10.0` seconds.
 
+Indexed token-map RED metrics use the low-cardinality `error.type` value
+`legacy_history` for pre-import legacy history rejection, corresponding to HTTP
+409 `token_store_legacy_history`. Indexed integrity failures retain `integrity`
+and HTTP 409 `token_store_integrity`. Maintenance classifies `legacy_history` as
+fatal, without retrying or advancing its cursor; it never starts an import.
+These labels and error messages contain no paths, identifiers or token values.
+
 Pull-based scrape: `GET /metrics` when `CENSGATE_METRICS_ENDPOINT=true` and the `prometheus` feature is enabled. Otherwise export metrics over OTLP.
 
 ## Trace one request end to end
