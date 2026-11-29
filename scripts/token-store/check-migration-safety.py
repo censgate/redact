@@ -204,8 +204,11 @@ class History:
                 self.not_valid.pop(key, None)
                 self.validated.discard(key)
 
-    def proves_not_null(self, table: str, col: str) -> bool:
-        return any(t == table and c == col and (t, name) in self.validated for (t, name), c in self.not_valid.items())
+    def proves_not_null(self, table: str, col: str, dropped: set[str]) -> bool:
+        return any(
+            t == table and c == col and name not in dropped and (t, name) in self.validated
+            for (t, name), c in self.not_valid.items()
+        )
 
 
 def lint(sql: str, path: str, root: pathlib.Path, history: History) -> list[Finding]:
@@ -277,12 +280,15 @@ def lint(sql: str, path: str, root: pathlib.Path, history: History) -> list[Find
         if not m:
             continue
         table = norm(m.group(1))
-        for act in split_actions(m.group(2)):
+        actions = split_actions(m.group(2))
+        # Drops run before SET NOT NULL, so a check dropped in this ALTER proves nothing.
+        dropped = {norm(d.group(1)) for a in actions if (d := DROP_CONSTRAINT_RE.match(a))}
+        for act in actions:
             if table in created:
                 continue
             if c := SET_NOT_NULL_RE.match(act):
                 col = norm(c.group(1))
-                if not state.proves_not_null(table, col):
+                if not state.proves_not_null(table, col, dropped):
                     bad(
                         "MIG005",
                         st.line,
