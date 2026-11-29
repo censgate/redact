@@ -472,6 +472,56 @@ async fn erasure_contract(target: Arc<dyn TokenStore>) {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
+    // Concurrent first access to a healthy cumulative legacy context must never
+    // be reported as legacy history: a peer's freeze write between our data
+    // and metadata reads is a retry, not a roll-forward signal.
+    for round in 0..4 {
+        let context = uuid::Uuid::new_v4().to_string();
+        let key = subject_bound_session_key(&context, auth.subject.as_deref().unwrap());
+        let path = session_path(&settings.path_prefix, &auth.tenant, &key);
+        let row = TokenMapping {
+            token: "[PERSON_1]".into(),
+            entity_type: "PERSON".into(),
+            sealed_value: state.dek.seal("Synthetic original").unwrap(),
+            created_at: chrono::Utc::now(),
+        };
+        for _ in 1..=3 {
+            client
+                .post(format!(
+                    "{}/v1/secret/data/{path}",
+                    settings.address.as_ref().unwrap()
+                ))
+                .header("X-Vault-Token", credential.trim())
+                .json(&json!({"data":{"mappings":[row.clone()],"expires_at":chrono::Utc::now()+chrono::Duration::hours(1)}}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        let peers: Vec<_> = (0..12)
+            .map(|_| {
+                let source = source.clone();
+                let tenant = auth.tenant.clone();
+                let key = key.clone();
+                tokio::spawn(async move { source.freeze(&tenant, &key).await })
+            })
+            .collect();
+        for peer in peers {
+            match peer.await.unwrap() {
+                Ok(snapshot) => assert_eq!(snapshot.mappings.len(), 1, "round {round}"),
+                Err(redact_gateway::vault::TokenMapError::LegacyHistory) => {
+                    panic!("round {round}: concurrent freeze misread healthy history")
+                }
+                // CAS budget exhaustion under contention is a typed retryable
+                // outcome, never a roll-forward signal.
+                Err(redact_gateway::vault::TokenMapError::Indexed(
+                    redact_token_store::Error::Busy,
+                )) => {}
+                Err(other) => panic!("round {round}: unexpected {other}"),
+            }
+        }
+    }
     for (case, stage) in [
         ("pruned", 0),
         ("rebound", 1),

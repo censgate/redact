@@ -464,11 +464,17 @@ impl TokenMapStore for Kv2Store {
                 let metadata = kv2::read_metadata(&inner.client, &self.mount, &path)
                     .await
                     .map_err(map_client_error)?;
-                if cas > 2048
-                    || metadata.oldest_version > 1
-                    || metadata.versions.len() != cas as usize
-                {
-                    return Err(TokenMapError::LegacyHistory);
+                match history_check(cas, &metadata) {
+                    HistoryCheck::Complete => {}
+                    // A concurrent writer (for example a peer freezing this
+                    // context) moved the document after our snapshot: re-read
+                    // instead of classifying a healthy context as legacy.
+                    HistoryCheck::Moved => {
+                        drop(inner);
+                        tokio::time::sleep(cas_backoff(attempt)).await;
+                        continue;
+                    }
+                    HistoryCheck::Unverifiable => return Err(TokenMapError::LegacyHistory),
                 }
                 let current: std::collections::HashMap<_, _> =
                     entry.mappings.iter().map(|m| (&m.token, m)).collect();
@@ -835,6 +841,28 @@ fn version_to_cas(version: u64) -> Result<u32, TokenMapError> {
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HistoryCheck {
+    Complete,
+    Moved,
+    Unverifiable,
+}
+
+// Metadata describes the snapshot only when it still names the snapshot's
+// version; otherwise a concurrent write happened and the caller must re-read.
+fn history_check(
+    cas: u32,
+    metadata: &vaultrs::api::kv2::responses::ReadSecretMetadataResponse,
+) -> HistoryCheck {
+    if metadata.current_version != u64::from(cas) {
+        return HistoryCheck::Moved;
+    }
+    if cas > 2048 || metadata.oldest_version > 1 || metadata.versions.len() != cas as usize {
+        return HistoryCheck::Unverifiable;
+    }
+    HistoryCheck::Complete
+}
+
 // OpenBao can return a 404 tombstone with data/metadata but no `errors` field.
 // vaultrs wraps that as a REST error. Recognize only a decoded deletion marker;
 // every other REST or decoding failure keeps its existing classification.
@@ -895,6 +923,39 @@ mod tests {
     }
 
     #[test]
+    fn history_check_retries_when_a_peer_moved_the_document() {
+        let metadata = |current: u64, oldest: u64, versions: u64| {
+            serde_json::from_value::<vaultrs::api::kv2::responses::ReadSecretMetadataResponse>(
+                serde_json::json!({
+                    "cas_required": false,
+                    "created_time": "synthetic",
+                    "current_version": current,
+                    "delete_version_after": "0s",
+                    "max_versions": 0,
+                    "oldest_version": oldest,
+                    "updated_time": "synthetic",
+                    "custom_metadata": null,
+                    "versions": (1..=versions).map(|v| (v.to_string(), serde_json::json!({
+                        "created_time": "synthetic", "deletion_time": "", "destroyed": false
+                    }))).collect::<serde_json::Map<_, _>>(),
+                }),
+            )
+            .unwrap()
+        };
+        assert_eq!(history_check(3, &metadata(3, 1, 3)), HistoryCheck::Complete);
+        // Snapshot read at v3, a peer froze it as v4 before the metadata read.
+        assert_eq!(history_check(3, &metadata(4, 1, 4)), HistoryCheck::Moved);
+        assert_eq!(
+            history_check(12, &metadata(12, 3, 10)),
+            HistoryCheck::Unverifiable
+        );
+        assert_eq!(
+            history_check(3, &metadata(3, 1, 2)),
+            HistoryCheck::Unverifiable
+        );
+    }
+
+    #[test]
     fn deleted_latest_tombstone_requires_decoded_deletion_metadata() {
         let deleted = ClientError::RestClientError {
             source: rustify::errors::ClientError::ServerResponseError {
@@ -937,6 +998,15 @@ mod tests {
             },
         };
         assert!(!is_deleted_snapshot(&malformed));
+
+        // Any other status, even with a tombstone-shaped body, is not a deletion.
+        let unavailable = ClientError::RestClientError {
+            source: rustify::errors::ClientError::ServerResponseError {
+                code: 503,
+                content: None,
+            },
+        };
+        assert!(!is_deleted_snapshot(&unavailable));
     }
 
     #[test]

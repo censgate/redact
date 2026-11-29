@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   No unverifiable history is imported or written; indexed integrity and
   frozen-source cleanup failures retain `token_store_integrity`. Indexed RED
   telemetry and fatal maintenance classification use `legacy_history`.
+  Status change: a legacy context whose latest KV version was deleted (OpenBao
+  404 tombstone with surviving metadata) previously surfaced as 503
+  `token_store_unavailable`; it now returns 409 `token_store_legacy_history`.
+  Concurrent first access re-reads instead of misclassifying a context whose
+  version moved between the snapshot and metadata reads.
 
 ### Added
 
