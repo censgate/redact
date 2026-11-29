@@ -207,6 +207,7 @@ When you enable inbound authentication (`CENSGATE_AUTH_MODE=api_key` or `oidc`),
 | Page | Contents |
 |------|----------|
 | [configuration.md](configuration.md) | YAML schema, `CENSGATE_*` env vars, validation, SIGHUP reload |
+| [redaction-batching.md](../redaction-batching.md) | Optional `texts` batches, admission, and `/v1/redact` RED metrics |
 | [policy.md](policy.md) | Profiles, actions, scan targets, bundled policies |
 | [tokenization.md](tokenization.md) | Token map backends, sealing key, sessions, `/v1/restore` |
 | [authentication.md](authentication.md) | `none` / `api_key` / `oidc`, claim mapping |
