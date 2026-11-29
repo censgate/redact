@@ -33,7 +33,7 @@ def run(cmd, **kw):
 
 
 def diagnostics(stdout):
-    """Yield (package, lint, file, line, rendered) for each lint diagnostic."""
+    """Yield (package, lint, file, lines, rendered) for each lint diagnostic."""
     seen = set()
     for raw in stdout.splitlines():
         try:
@@ -54,7 +54,8 @@ def diagnostics(stdout):
         if key in seen:
             continue
         seen.add(key)
-        yield pkg, code, span["file_name"], span["line_start"], diag.get("rendered", "")
+        lines = range(span["line_start"], span["line_end"] + 1)
+        yield pkg, code, span["file_name"], lines, diag.get("rendered", "")
 
 
 def summary(text):
@@ -95,11 +96,11 @@ def new_code(base):
     added = added_lines(base)
     wanted = set(lints)
     debt, fresh = collections.Counter(), []
-    for _pkg, code, path, line, rendered in diagnostics(out.stdout):
+    for _pkg, code, path, lines, rendered in diagnostics(out.stdout):
         if code not in wanted:
             continue
-        if line in added.get(path, ()):
-            fresh.append((code, path, line, rendered))
+        if any(line in added.get(path, ()) for line in lines):
+            fresh.append((code, path, lines.start, rendered))
         else:
             debt[code] += 1
     rows = "\n".join(f"| `{c}` | {n} |" for c, n in sorted(debt.items()))
