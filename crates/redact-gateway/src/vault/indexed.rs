@@ -95,6 +95,7 @@ pub fn error_type(error: &TokenMapError) -> &'static str {
         TokenMapError::Indexed(Error::Busy) => "busy",
         TokenMapError::Indexed(Error::Capacity) => "capacity",
         TokenMapError::Indexed(Error::Integrity) => "integrity",
+        TokenMapError::LegacyHistory => "legacy_history",
         _ => "dependency",
     }
 }
@@ -125,6 +126,7 @@ fn unavailable(_: impl std::fmt::Display) -> TokenMapError {
 }
 fn source_failure(error: TokenMapError) -> TokenMapError {
     match error {
+        TokenMapError::LegacyHistory => TokenMapError::LegacyHistory,
         TokenMapError::Indexed(error) => failure(error),
         TokenMapError::Conflict(_) => failure(Error::Integrity),
         TokenMapError::Disabled => failure(Error::Invalid),
@@ -133,6 +135,7 @@ fn source_failure(error: TokenMapError) -> TokenMapError {
         _ => failure(Error::Unavailable),
     }
 }
+
 impl IndexedStore {
     /// Classify an authorized subject-bound context for expiry maintenance
     /// without importing, freezing or cleaning its legacy source. Maintenance
@@ -482,5 +485,34 @@ pub fn replace_payload(value: &mut serde_json::Value, replacements: &HashMap<Str
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_history_remains_distinct_from_integrity_and_dependency_failures() {
+        let history = source_failure(TokenMapError::LegacyHistory);
+        assert!(matches!(history, TokenMapError::LegacyHistory));
+        assert_eq!(error_type(&history), "legacy_history");
+        for error in [
+            TokenMapError::Indexed(Error::Integrity),
+            TokenMapError::Conflict("synthetic conflict".into()),
+        ] {
+            let error = source_failure(error);
+            assert!(matches!(error, TokenMapError::Indexed(Error::Integrity)));
+            assert_eq!(error_type(&error), "integrity");
+        }
+        for error in [
+            TokenMapError::Backend("synthetic decoding failure".into()),
+            TokenMapError::Unavailable("synthetic transport failure".into()),
+        ] {
+            assert!(matches!(
+                source_failure(error),
+                TokenMapError::Indexed(Error::Unavailable)
+            ));
+        }
     }
 }

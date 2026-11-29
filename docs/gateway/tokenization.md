@@ -52,6 +52,34 @@ Startup refuses a key that is not valid base64, that does not decode to 32 bytes
 
 Sealed-mapping property: stores hold only `sealed_value` ciphertext plus metadata (`token`, `entity_type`, `created_at`). Opening always requires the gateway DEK.
 
+### Indexed storage errors
+
+Indexed storage failures use an OpenAI-shaped `error` body with a stable `type`.
+These apply to `/v1/redact`, `/v1/restore` and other operations that prepare an
+indexed context.
+
+| Error type | HTTP status | Meaning |
+|------------|-------------|---------|
+| `token_store_invalid` | 400 | Invalid token-store request. |
+| `token_store_retired` | 410 | Context or identity is retired. |
+| `token_store_unavailable` | 503 | Backend transport, read or decoding failure. |
+| `token_store_busy` | 429 | Admission or compare-and-set budget exhausted. |
+| `token_store_capacity` | 413 | Storage capacity exceeded. |
+| `token_store_integrity` | 409 | Indexed identity, ciphertext authentication or lifecycle integrity failure, including frozen-source cleanup failures. |
+| `token_store_legacy_history` | 409 | Pre-import legacy history cannot prove cumulative token identity. |
+
+`token_store_legacy_history` has the content-free message
+`legacy token history cannot be verified`. It covers history beyond the 2048
+version verification bound, pruned or incomplete metadata, and a historical
+token missing or changed in the latest version. It is reported only when the
+metadata still names the snapshot's version; a concurrent write re-reads
+instead. Nothing is imported and no KV version is written. Fresh contexts and
+complete cumulative histories keep their existing behavior. A deleted latest
+version keeps `token_store_integrity` (or `token_store_unavailable` for an
+OpenBao tombstone response), and a destroyed older version that fails its
+version read or a malformed payload that fails decoding keeps
+`token_store_unavailable`; none of these signal a roll-forward.
+
 When any profile uses `tokenize` with backend `off`, startup succeeds and logs a warning describing the in-request-only boundary above. Prefer `memory` or `vault_kv2` whenever sessions must span requests.
 
 ### Memory

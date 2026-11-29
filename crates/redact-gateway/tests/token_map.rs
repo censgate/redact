@@ -650,6 +650,74 @@ mod kv2_mock {
     }
 
     #[tokio::test]
+    async fn kv2_pruned_history_fails_before_any_write() {
+        let (addr, state) = start_mock_vault().await;
+        let settings = kv2_settings(addr);
+        let store = Kv2Store::from_settings(&settings).unwrap();
+        let path = session_path(
+            &settings.path_prefix,
+            "synthetic-tenant",
+            "synthetic-context",
+        );
+        // The mock metadata retains only version 1. A later current version
+        // therefore has incomplete history; an oversized version is bounded.
+        for version in [2, 2049] {
+            state.secrets.lock().await.insert(
+                format!("{}/data/{path}", settings.mount),
+                SecretEntry {
+                    data: stored_session_json(&[]),
+                    version,
+                    soft_deleted: false,
+                },
+            );
+            assert!(matches!(
+                store.freeze("synthetic-tenant", "synthetic-context").await,
+                Err(TokenMapError::LegacyHistory)
+            ));
+            assert_eq!(*state.write_attempts.lock().await, 0);
+            assert!(state.last_write.lock().await.is_none());
+            assert_eq!(
+                state.secrets.lock().await[&format!("{}/data/{path}", settings.mount)].version,
+                version
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn kv2_deleted_latest_is_never_legacy_history() {
+        let (addr, state) = start_mock_vault().await;
+        let settings = kv2_settings(addr);
+        let store = Kv2Store::from_settings(&settings).unwrap();
+        let path = session_path(
+            &settings.path_prefix,
+            "synthetic-tenant",
+            "synthetic-context",
+        );
+        state.secrets.lock().await.insert(
+            format!("{}/data/{path}", settings.mount),
+            SecretEntry {
+                data: stored_session_json(&[]),
+                version: 1,
+                soft_deleted: true,
+            },
+        );
+        // A deleted latest version could race with a peer import, so it keeps
+        // the generic integrity outcome and never signals a roll-forward.
+        assert!(matches!(
+            store.freeze("synthetic-tenant", "synthetic-context").await,
+            Err(TokenMapError::Indexed(redact_token_store::Error::Integrity))
+        ));
+        assert!(matches!(
+            store
+                .clear_frozen("synthetic-tenant", "synthetic-context")
+                .await,
+            Err(TokenMapError::Indexed(redact_token_store::Error::Integrity))
+        ));
+        assert_eq!(*state.write_attempts.lock().await, 0);
+        assert!(state.last_write.lock().await.is_none());
+    }
+
+    #[tokio::test]
     async fn kv2_put_get_delete_round_trip_against_mock() {
         let (addr, state) = start_mock_vault().await;
         let store = Kv2Store::from_settings(&kv2_settings(addr)).unwrap();

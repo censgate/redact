@@ -536,6 +536,7 @@ fn classify(error: &TokenMapError) -> Classified {
         TokenMapError::Indexed(Error::Busy) => Classified::Transient("token_store_busy"),
         TokenMapError::Unavailable(_) => Classified::Transient("token_map_unavailable"),
         TokenMapError::Indexed(Error::Integrity) => Classified::Fatal("token_store_integrity"),
+        TokenMapError::LegacyHistory => Classified::Fatal("legacy_history"),
         TokenMapError::Indexed(Error::Invalid) => Classified::Fatal("token_store_invalid"),
         TokenMapError::Indexed(Error::Retired) => Classified::Fatal("token_store_retired"),
         TokenMapError::Indexed(Error::Capacity) => Classified::Fatal("token_store_capacity"),
@@ -855,5 +856,22 @@ impl<'a, T: ExpiryTarget + ?Sized> Worker<'a, T> {
             }
         }
         Err("token_store_unavailable")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_history_is_fatal_like_integrity() {
+        assert!(matches!(
+            classify(&TokenMapError::LegacyHistory),
+            Classified::Fatal("legacy_history")
+        ));
+        assert!(matches!(
+            classify(&TokenMapError::Indexed(Error::Integrity)),
+            Classified::Fatal("token_store_integrity")
+        ));
     }
 }
