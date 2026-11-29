@@ -88,7 +88,9 @@ rebalance, automatic database failover and replica reads are not implemented.
 `src/schema.sql` is the frozen v1 baseline. Never edit, rename or delete it, or a
 merged migration; fix mistakes with a new one. Each change is a new
 `migrations/NNNNNN_snake_case.sql` with the next number, applied after the baseline
-with `psql --single-transaction -v ON_ERROR_STOP=1 -f <file>`. The
+with `psql --single-transaction -v ON_ERROR_STOP=1 -f <file>`. First run every
+script the file names in `-- migration-lint: prebuilt-by <script>` to completion;
+otherwise the migration builds the index inline and blocks writes. The
 `Token store backends / migration-safety` CI job blocks merge when:
 
 - the number is already used on, or does not sort after the newest file on, the
@@ -97,7 +99,10 @@ with `psql --single-transaction -v ON_ERROR_STOP=1 -f <file>`. The
 - a new file breaks a lock rule (`scripts/token-store/check-migration-safety.py`):
   `SET LOCAL lock_timeout` and `statement_timeout` (non-zero) first (MIG001/002);
   indexes on existing tables prebuilt `CONCURRENTLY` by a script named in
-  `-- migration-lint: prebuilt-by <script>`, never inline (MIG003/004);
+  `-- migration-lint: prebuilt-by <script>`, never inline (MIG003/004). The
+  token-store tables are hash-partitioned and a parent cannot be built
+  concurrently, so the script builds `<index>_<partition>` on each partition and
+  the migration's `CREATE INDEX IF NOT EXISTS <index>` on the parent attaches them;
   `SET NOT NULL` only after an earlier validated `CHECK (col IS NOT NULL) NOT VALID`
   (MIG005); `ADD COLUMN ... NOT NULL` only with a constant default (MIG006/007).
 
