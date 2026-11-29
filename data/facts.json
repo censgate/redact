@@ -106,16 +106,16 @@
       "--language"
     ]
   },
-  "workspace_version": "0.13.0",
+  "workspace_version": "0.13.1",
   "crate_versions": {
-    "redact-core": "0.13.0",
-    "redact-ner": "0.13.0",
-    "redact-api": "0.13.0",
-    "redact-cli": "0.13.0",
-    "redact-wasm": "0.13.0",
-    "redact-gateway": "0.13.0",
-    "redact-token-store": "0.13.0",
-    "redact-scan": "0.13.0",
-    "redact-verify": "0.13.0"
+    "redact-core": "0.13.1",
+    "redact-ner": "0.13.1",
+    "redact-api": "0.13.1",
+    "redact-cli": "0.13.1",
+    "redact-wasm": "0.13.1",
+    "redact-gateway": "0.13.1",
+    "redact-token-store": "0.13.1",
+    "redact-scan": "0.13.1",
+    "redact-verify": "0.13.1"
   }
 }
