@@ -4,3 +4,5 @@
 # Paths that exist in this repository
 /crates/ @censgate/maintainers
 /.github/ @censgate/maintainers
+/crates/redact-token-store/migrations/ @censgate/maintainers
+/scripts/token-store/ @censgate/maintainers

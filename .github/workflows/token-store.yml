@@ -10,6 +10,47 @@ permissions:
   contents: read
 
 jobs:
+  # ENG-268: forward-only numbering against the live base branch and DDL lock
+  # lint for new migrations. On pull_request the base branch is refetched, so
+  # rerunning an already-green PR fails once a competing number lands.
+  migration-safety:
+    name: migration-safety
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Self-test
+        run: |
+          set -euo pipefail
+          bash scripts/token-store/check-migrations-immutable.sh --self-test
+          python3 scripts/token-store/check-migration-safety.py --self-test
+      - name: Resolve base
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        # On push, `before` is missing or unreachable for new branches and some
+        # force pushes; the HEAD~1 fallback then checks only the last commit.
+        run: |
+          set -euo pipefail
+          if [ "${EVENT}" = "pull_request" ]; then
+            git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            BASE="$(git rev-parse "origin/${BASE_REF}")"
+          elif [ -n "${BEFORE}" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            BASE="${BEFORE}"
+          else
+            BASE="$(git rev-parse HEAD~1)"
+          fi
+          echo "Base ${BASE}"
+          echo "sha=${BASE}" >>"${GITHUB_OUTPUT}"
+      - name: Forward-only migrations
+        run: bash scripts/token-store/check-migrations-immutable.sh "${{ steps.base.outputs.sha }}" HEAD
+      - name: Migration safety lint
+        run: python3 scripts/token-store/check-migration-safety.py --base-ref "${{ steps.base.outputs.sha }}"
+
   contract:
     name: PostgreSQL and OpenBao contract and migration
     runs-on: ubuntu-24.04
