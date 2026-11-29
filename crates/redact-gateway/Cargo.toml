@@ -22,7 +22,7 @@ default = ["otlp", "vault", "oidc", "prometheus"]
 # OTLP exporters for traces, metrics and logs.
 otlp = ["dep:opentelemetry-otlp"]
 # HashiCorp Vault / OpenBao KV v2 token map backend.
-vault = ["dep:vaultrs", "dep:rustify"]
+vault = ["dep:vaultrs"]
 # OIDC resource-server authentication.
 oidc = ["dep:jsonwebtoken"]
 # Pull-based metrics endpoint served from the OpenTelemetry meter provider.
@@ -73,9 +73,6 @@ opentelemetry-prometheus = { version = "0.33", optional = true }
 prometheus = { version = "0.14", optional = true }
 jsonwebtoken = { version = "11", optional = true, features = ["aws_lc_rs"] }
 vaultrs = { version = "0.8", optional = true }
-# Inspect vaultrs' structured 404 tombstones without treating transport errors
-# or malformed responses as legacy history.
-rustify = { version = "0.7", optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full", "test-util"] }

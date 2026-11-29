@@ -684,7 +684,7 @@ mod kv2_mock {
     }
 
     #[tokio::test]
-    async fn kv2_deleted_latest_is_history_only_before_import() {
+    async fn kv2_deleted_latest_is_never_legacy_history() {
         let (addr, state) = start_mock_vault().await;
         let settings = kv2_settings(addr);
         let store = Kv2Store::from_settings(&settings).unwrap();
@@ -701,9 +701,11 @@ mod kv2_mock {
                 soft_deleted: true,
             },
         );
+        // A deleted latest version could race with a peer import, so it keeps
+        // the generic integrity outcome and never signals a roll-forward.
         assert!(matches!(
             store.freeze("synthetic-tenant", "synthetic-context").await,
-            Err(TokenMapError::LegacyHistory)
+            Err(TokenMapError::Indexed(redact_token_store::Error::Integrity))
         ));
         assert!(matches!(
             store

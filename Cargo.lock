@@ -3440,7 +3440,6 @@ dependencies = [
  "redact-token-store",
  "regex",
  "reqwest",
- "rustify",
  "serde",
  "serde_json",
  "serde_norway",

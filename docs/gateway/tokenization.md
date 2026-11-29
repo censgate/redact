@@ -70,12 +70,15 @@ indexed context.
 
 `token_store_legacy_history` has the content-free message
 `legacy token history cannot be verified`. It covers history beyond the 2048
-version verification bound, pruned or incomplete metadata, a historical token
-missing or changed in the latest version, and a deleted latest version with
-surviving metadata after a re-read. Nothing is imported and no KV version is
-written. Fresh contexts and complete cumulative histories keep their existing
-behavior. A destroyed older version that fails its version read, or a malformed
-payload that fails decoding, retains `token_store_unavailable`.
+version verification bound, pruned or incomplete metadata, and a historical
+token missing or changed in the latest version. It is reported only when the
+metadata still names the snapshot's version; a concurrent write re-reads
+instead. Nothing is imported and no KV version is written. Fresh contexts and
+complete cumulative histories keep their existing behavior. A deleted latest
+version keeps `token_store_integrity` (or `token_store_unavailable` for an
+OpenBao tombstone response), and a destroyed older version that fails its
+version read or a malformed payload that fails decoding keeps
+`token_store_unavailable`; none of these signal a roll-forward.
 
 When any profile uses `tokenize` with backend `off`, startup succeeds and logs a warning describing the in-request-only boundary above. Prefer `memory` or `vault_kv2` whenever sessions must span requests.
 

@@ -608,10 +608,11 @@ async fn erasure_contract(target: Arc<dyn TokenStore>) {
             .json()
             .await
             .unwrap();
-        // Only the existing pre-import guards are legacy-history outcomes.
-        // Destroyed older data still fails its version read; malformed data
-        // still fails decoding. Neither backend failure is reclassified.
-        let legacy_history = matches!(case, "pruned" | "rebound" | "deleted_latest");
+        // Only the pre-import history guards (pruned/incomplete history and a
+        // dropped or rebound label) are legacy-history outcomes. A deleted
+        // latest version, destroyed older data and malformed data keep their
+        // existing backend classification and never signal a roll-forward.
+        let legacy_history = matches!(case, "pruned" | "rebound");
         let freeze_error = source.freeze(&auth.tenant, &key).await.err().unwrap();
         assert_eq!(
             matches!(
