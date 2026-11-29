@@ -35,3 +35,6 @@ tempfile = "3"
 [lib]
 name = "redact_ner"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

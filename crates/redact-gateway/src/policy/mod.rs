@@ -427,6 +427,10 @@ impl PolicySet {
     }
 
     /// The default profile.
+    #[allow(
+        clippy::expect_used,
+        reason = "normalization inserts the default profile; a missing one is a bug"
+    )]
     pub fn default_profile(&self) -> Arc<Profile> {
         self.profiles
             .get(&self.default_profile)
@@ -444,6 +448,10 @@ impl PolicySet {
 pub const DEFAULT_POLICY_YAML: &str = include_str!("default_policy.yaml");
 
 impl Default for PolicySet {
+    #[allow(
+        clippy::expect_used,
+        reason = "the bundled policy is a compile-time constant covered by tests"
+    )]
     fn default() -> Self {
         Self::from_yaml(DEFAULT_POLICY_YAML).expect("bundled default policy is valid")
     }

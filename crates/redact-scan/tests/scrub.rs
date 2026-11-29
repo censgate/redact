@@ -1,3 +1,5 @@
+//! Tests that scan output never carries raw values.
+
 use redact_scan::error::ScanError;
 use redact_scan::scrub::{scrub, scrub_secret};
 

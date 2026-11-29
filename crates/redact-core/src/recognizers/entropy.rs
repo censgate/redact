@@ -24,8 +24,11 @@ pub const CONFIDENCE_CEILING: f32 = 0.85;
 /// Character-set class used to pick a threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharsetClass {
+    /// Hexadecimal characters only.
     Hex,
+    /// Base64 alphabet.
     Base64,
+    /// Mixed letters and digits.
     Alphanumeric,
 }
 

@@ -209,6 +209,7 @@ pub struct AnalyzerEngineBuilder {
 }
 
 impl AnalyzerEngineBuilder {
+    /// Create a builder with empty registries and language `en`.
     pub fn new() -> Self {
         Self {
             recognizer_registry: RecognizerRegistry::new(),
@@ -218,26 +219,31 @@ impl AnalyzerEngineBuilder {
         }
     }
 
+    /// Use this recognizer registry.
     pub fn with_recognizer_registry(mut self, registry: RecognizerRegistry) -> Self {
         self.recognizer_registry = registry;
         self
     }
 
+    /// Use this anonymizer registry.
     pub fn with_anonymizer_registry(mut self, registry: AnonymizerRegistry) -> Self {
         self.anonymizer_registry = registry;
         self
     }
 
+    /// Set the default language for analysis.
     pub fn with_language(mut self, language: impl Into<String>) -> Self {
         self.default_language = language.into();
         self
     }
 
+    /// Record the model version reported in analysis metadata.
     pub fn with_model_version(mut self, version: impl Into<String>) -> Self {
         self.model_version = Some(version.into());
         self
     }
 
+    /// Build the engine.
     pub fn build(self) -> AnalyzerEngine {
         AnalyzerEngine {
             recognizer_registry: self.recognizer_registry,

@@ -8,7 +8,7 @@
 //! `opentelemetry_sdk`, which this crate does not enable. These capturing
 //! exporters mirror that API surface for gateway tests.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use opentelemetry::metrics::MeterProvider as _;
@@ -83,12 +83,18 @@ pub struct SpanRecorder {
 impl SpanRecorder {
     /// Finished spans since the last reset.
     pub fn finished(&self) -> Vec<SpanData> {
-        self.inner.lock().expect("span recorder").clone()
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Clear recorded spans.
     pub fn reset(&self) {
-        self.inner.lock().expect("span recorder").clear();
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -131,12 +137,18 @@ pub struct LogRecorder {
 impl LogRecorder {
     /// Captured logs since the last reset.
     pub fn finished(&self) -> Vec<CapturedLog> {
-        self.inner.lock().expect("log recorder").clone()
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Clear recorded logs.
     pub fn reset(&self) {
-        self.inner.lock().expect("log recorder").clear();
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -199,12 +211,18 @@ pub struct MetricRecorder {
 impl MetricRecorder {
     /// Latest captured metric summaries.
     pub fn finished(&self) -> Vec<CapturedMetric> {
-        self.inner.lock().expect("metric recorder").clone()
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Clear recorded metrics.
     pub fn reset(&self) {
-        self.inner.lock().expect("metric recorder").clear();
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 

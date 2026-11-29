@@ -732,6 +732,10 @@ impl TokenMapStore for Kv2Store {
             // protocol's health status instead of deserializing those fields.
             // Unlike Client::status(), this rejects sealed/uninitialized states
             // rather than treating every successfully decoded enum as healthy.
+            #[allow(
+                clippy::expect_used,
+                reason = "every builder field is set; build() cannot fail"
+            )]
             let endpoint = api::sys::requests::ReadHealthRequest::builder()
                 .standbyok(true)
                 .perfstandbyok(true)

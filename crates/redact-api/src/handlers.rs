@@ -19,6 +19,7 @@ use std::sync::Arc;
 /// Application state
 #[derive(Clone)]
 pub struct AppState {
+    /// Shared analyzer engine.
     pub engine: Arc<AnalyzerEngine>,
 }
 
@@ -30,6 +31,7 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// Create an error with an HTTP status and message.
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
             status,
@@ -37,10 +39,12 @@ impl ApiError {
         }
     }
 
+    /// Create a `400 Bad Request` error.
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
 
+    /// Create a `500 Internal Server Error` error.
     pub fn internal_error(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
     }

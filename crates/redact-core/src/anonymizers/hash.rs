@@ -14,18 +14,23 @@ pub struct HashAnonymizer {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Digest used by [`HashAnonymizer`].
 pub enum HashAlgorithm {
+    /// SHA-256.
     Sha256,
+    /// BLAKE3.
     Blake3,
 }
 
 impl HashAnonymizer {
+    /// Create a hash anonymizer that uses SHA-256.
     pub fn new() -> Self {
         Self {
             algorithm: HashAlgorithm::Sha256,
         }
     }
 
+    /// Set the digest algorithm.
     pub fn with_algorithm(mut self, algorithm: HashAlgorithm) -> Self {
         self.algorithm = algorithm;
         self

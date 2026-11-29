@@ -1,13 +1,20 @@
+//! Verification against the published test vectors.
+
 use serde::Deserialize;
 
+#[allow(dead_code, reason = "the binary uses the items these tests skip")]
 #[path = "../src/evaluate.rs"]
 mod evaluate;
+#[allow(dead_code, reason = "the binary uses the items these tests skip")]
 #[path = "../src/leaves.rs"]
 mod leaves;
+#[allow(dead_code, reason = "the binary uses the items these tests skip")]
 #[path = "../src/merkle.rs"]
 mod merkle;
+#[allow(dead_code, reason = "the binary uses the items these tests skip")]
 #[path = "../src/pack.rs"]
 mod pack;
+#[allow(dead_code, reason = "the binary uses the items these tests skip")]
 #[path = "../src/trust.rs"]
 mod trust;
 
@@ -79,8 +86,8 @@ fn shared_go_vectors() {
 #[test]
 fn empty_path_single_leaf() {
     let data = b"only".to_vec();
-    let r = root(&[data.clone()]).unwrap();
-    let path = prove(&[data.clone()], 0).unwrap();
+    let r = root(std::slice::from_ref(&data)).unwrap();
+    let path = prove(std::slice::from_ref(&data), 0).unwrap();
     assert!(path.is_empty());
     verify_inclusion(&data, 0, 1, &path, &r).unwrap();
 }
@@ -91,8 +98,8 @@ fn rewrite_vs_frozen_r1() {
     let seq = 1u64;
     let tip = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let data = tip_leaf_data(chain, seq, tip).unwrap();
-    let r = root(&[data.clone()]).unwrap();
-    let path = prove(&[data.clone()], 0).unwrap();
+    let r = root(std::slice::from_ref(&data)).unwrap();
+    let path = prove(std::slice::from_ref(&data), 0).unwrap();
     let r1 = R1Proof {
         merkle_root: hex::encode(r),
         tree_size: 1,
@@ -163,8 +170,8 @@ fn whitespace_body_hash_mismatch() {
 fn leaf_grammars_disjoint() {
     assert!(leaves::validate_tip_chain_id("pack").is_err());
     assert!(leaves::validate_tip_chain_id("pack/local/default/e0").is_err());
-    let tip = format!("acme/local/default/e0|1|abcd");
-    let pack = format!("pack|p1|abcd");
+    let tip = "acme/local/default/e0|1|abcd".to_string();
+    let pack = "pack|p1|abcd".to_string();
     assert_ne!(tip, pack);
 }
 

@@ -1,3 +1,5 @@
+//! Coverage tests for the built-in PII patterns.
+
 /// Comprehensive test coverage for compiled pattern-based entity types (61).
 ///
 /// This test suite validates detection of every entity type supported by the

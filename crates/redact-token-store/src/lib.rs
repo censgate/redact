@@ -6,6 +6,14 @@
 //! idempotent, including after an uncertain commit. Retired contexts cannot be
 //! reopened. Expired identities remain reserved and cannot be rebound.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::dbg_macro
+)]
+
 mod migration;
 pub mod openbao;
 pub mod postgres;

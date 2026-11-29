@@ -603,6 +603,10 @@ impl PatternRecognizer {
         // Secrets and credentials - loaded from the flat data table above.
         // Panic on compile failure: `let _ = add_pattern` previously swallowed
         // invalid regexes (the rust `regex` crate has no lookaround).
+        #[allow(
+            clippy::panic,
+            reason = "SECRET_PATTERNS is a fixed table; a bad regex must fail loudly at startup"
+        )]
         for p in SECRET_PATTERNS {
             self.add_pattern(p.entity_type.clone(), p.regex, p.score)
                 .unwrap_or_else(|e| {

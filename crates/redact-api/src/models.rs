@@ -195,7 +195,9 @@ pub struct TokenInfo {
 /// Health check response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
+    /// Service status, `healthy` when serving.
     pub status: String,
+    /// Crate version.
     pub version: String,
     /// Number of recognizer instances (e.g. pattern, NER)
     pub recognizers: usize,
@@ -206,11 +208,14 @@ pub struct HealthResponse {
 /// Error response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorResponse {
+    /// Short error kind.
     pub error: String,
+    /// Human-readable detail.
     pub message: String,
 }
 
 impl ErrorResponse {
+    /// Create an error response.
     pub fn new(error: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             error: error.into(),

@@ -4,7 +4,9 @@
 
 pub mod entropy;
 pub mod generic;
+/// Regex pattern recognizer.
 pub mod pattern;
+/// Recognizer registry.
 pub mod registry;
 pub mod validation;
 

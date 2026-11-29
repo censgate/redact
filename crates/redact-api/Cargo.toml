@@ -33,3 +33,6 @@ anyhow = { workspace = true }
 [[bin]]
 name = "redact-api"
 path = "src/main.rs"
+
+[lints]
+workspace = true

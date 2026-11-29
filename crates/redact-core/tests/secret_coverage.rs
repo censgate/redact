@@ -1,3 +1,5 @@
+//! Coverage tests for the secret and credential patterns.
+
 /// Comprehensive test coverage for Phase 1 secret-detection entity types
 /// (GitHub issue censgate/redact#101).
 ///

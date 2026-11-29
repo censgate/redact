@@ -44,3 +44,6 @@ path = "src/lib.rs"
 [[bench]]
 name = "analyzer_benchmarks"
 harness = false
+
+[lints]
+workspace = true

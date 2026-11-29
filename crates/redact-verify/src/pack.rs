@@ -1,5 +1,9 @@
 use serde::Deserialize;
 
+#[allow(
+    dead_code,
+    reason = "deserialized from the pack schema; not every field is checked"
+)]
 #[derive(Debug, Deserialize)]
 pub struct Envelope {
     #[serde(default)]
@@ -18,6 +22,10 @@ pub struct Envelope {
     pub attestation: Option<Attestation>,
 }
 
+#[allow(
+    dead_code,
+    reason = "deserialized from the pack schema; not every field is checked"
+)]
 #[derive(Debug, Deserialize, Default, Clone)]
 pub struct Attestation {
     #[serde(default)]
@@ -45,6 +53,10 @@ pub struct Attestation {
     pub pack_id: String,
 }
 
+#[allow(
+    dead_code,
+    reason = "deserialized from the pack schema; not every field is checked"
+)]
 #[derive(Debug, Deserialize, Clone)]
 pub struct RekorReceipt {
     #[serde(default)]
@@ -57,6 +69,10 @@ pub struct RekorReceipt {
     pub checkpoint: String,
 }
 
+#[allow(
+    dead_code,
+    reason = "deserialized from the pack schema; not every field is checked"
+)]
 #[derive(Debug, Deserialize, Clone)]
 pub struct TsaReceipt {
     #[serde(default)]
@@ -67,6 +83,10 @@ pub struct TsaReceipt {
     pub ok: bool,
 }
 
+#[allow(
+    dead_code,
+    reason = "deserialized from the pack schema; not every field is checked"
+)]
 #[derive(Debug, Deserialize)]
 pub struct Body {
     #[serde(default)]
@@ -89,7 +109,6 @@ pub struct SeqRange {
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(non_snake_case)]
 #[allow(non_snake_case)]
 pub struct Tip {
     #[serde(default)]
@@ -130,6 +149,10 @@ impl Tip {
     }
 }
 
+#[allow(
+    dead_code,
+    reason = "deserialized from the pack schema; not every field is checked"
+)]
 #[derive(Debug, Deserialize)]
 pub struct Batch {
     pub event: Option<serde_json::Value>,
@@ -138,6 +161,10 @@ pub struct Batch {
     pub signature: String,
 }
 
+#[allow(
+    dead_code,
+    reason = "deserialized from the pack schema; not every field is checked"
+)]
 #[derive(Debug, Deserialize)]
 pub struct Record {
     #[serde(default)]

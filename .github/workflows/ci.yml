@@ -51,7 +51,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Build workspace
         run: cargo build --workspace --all-features
@@ -61,6 +61,45 @@ jobs:
 
       - name: Run doc tests
         run: cargo test --workspace --doc
+
+  lint:
+    name: Lint policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          key: lint
+
+      - name: Workspace lints
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Pedantic subset on new lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base="$(git merge-base HEAD origin/main)"
+          fi
+          python3 scripts/ci/lint-policy.py new-code --base "$base"
+
+      - name: Remaining unwrap and expect
+        run: python3 scripts/ci/lint-policy.py debt
+
+      - name: Lint self-test
+        run: python3 scripts/ci/lint-policy.py self-test
 
   facts:
     name: Facts check

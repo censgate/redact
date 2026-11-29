@@ -29,6 +29,35 @@ readme = "README.md"
 keywords = ["pii", "redaction", "privacy", "gdpr", "presidio"]
 categories = ["text-processing", "web-programming", "wasm"]
 
+# Lint policy (ENG-266). Every crate opts in with `[lints] workspace = true`.
+# The panic family (unwrap/expect/panic/todo/dbg) is denied per crate in the
+# crate roots of redact-core, redact-api, redact-gateway and redact-token-store;
+# clippy.toml allows it in tests. The pedantic subset under
+# `[workspace.metadata.lint-new-code]` blocks new lines only
+# (scripts/ci/clippy-new-code.py).
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[workspace.metadata.lint-new-code]
+# Chosen from a measured `clippy::pedantic` run (854 findings, 61 lints).
+# These catch silent numeric bugs in offsets, undocumented failure modes in
+# published APIs, and ignored tests with no reason. Existing findings are
+# debt reported in the CI job summary; only lines a PR adds must be clean.
+lints = [
+    "clippy::cast_possible_truncation",
+    "clippy::cast_possible_wrap",
+    "clippy::cast_sign_loss",
+    "clippy::ignore_without_reason",
+    "clippy::manual_let_else",
+    "clippy::missing_errors_doc",
+    "clippy::missing_panics_doc",
+    "clippy::needless_pass_by_value",
+]
+
 [workspace.dependencies]
 # Core dependencies
 regex = "1.12"
@@ -109,6 +138,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+
+[lints]
+workspace = true
 
 [dependencies]
 redact-core = { path = "crates/redact-core" }

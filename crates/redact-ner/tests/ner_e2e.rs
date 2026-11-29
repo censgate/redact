@@ -1,3 +1,5 @@
+//! End-to-end NER tests; need an exported ONNX model.
+
 /// End-to-End NER Testing with ONNX Models
 ///
 /// This test suite validates complete NER functionality with actual ONNX models.

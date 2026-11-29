@@ -84,3 +84,6 @@ tempfile = "3"
 [[bin]]
 name = "redact-gateway"
 path = "src/main.rs"
+
+[lints]
+workspace = true

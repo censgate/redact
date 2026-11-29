@@ -31,3 +31,6 @@ path = "src/main.rs"
 assert_cmd = "2.2"
 predicates = "3.1"
 tempfile = "3.27"
+
+[lints]
+workspace = true

@@ -2,7 +2,6 @@ use sha2::{Digest, Sha256};
 
 /// RFC 6962: leaf = SHA256(0x00 || data), node = SHA256(0x01 || left || right).
 /// No padding. Empty path only when tree_size==1 and leaf==root.
-
 pub fn leaf_hash(data: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update([0x00]);
@@ -26,6 +25,7 @@ fn largest_power_of_two_less_than(n: usize) -> usize {
     p
 }
 
+#[allow(dead_code, reason = "used by tests/vectors.rs")]
 pub fn root(datas: &[Vec<u8>]) -> Result<[u8; 32], String> {
     if datas.is_empty() {
         return Err("empty tree".into());
@@ -41,6 +41,7 @@ fn mth(datas: &[Vec<u8>]) -> [u8; 32] {
     node_hash(&mth(&datas[..k]), &mth(&datas[k..]))
 }
 
+#[allow(dead_code, reason = "used by tests/vectors.rs")]
 pub fn prove(datas: &[Vec<u8>], index: usize) -> Result<Vec<[u8; 32]>, String> {
     if index >= datas.len() {
         return Err("leaf index out of range".into());

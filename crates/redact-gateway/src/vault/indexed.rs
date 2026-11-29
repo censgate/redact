@@ -10,6 +10,10 @@ use std::{
     time::Duration,
 };
 
+#[allow(
+    clippy::expect_used,
+    reason = "fixed pattern literal, exercised by the vault tests"
+)]
 static REFERENCES: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\[[A-Z][A-Z0-9_]*_[0-9]+\]").expect("static token expression")
 });
