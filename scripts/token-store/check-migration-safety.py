@@ -325,7 +325,9 @@ def prebuilt(index: str, unique: bool, partitioned: bool, scripts: list[str], ro
     # IF NOT EXISTS skips on the name alone, so the prebuild must match uniqueness.
     # A partitioned parent cannot be built CONCURRENTLY; its partitions are, as <index>_<suffix>.
     kind = r"UNIQUE\s+" if unique else ""
-    name = rf"{re.escape(index)}_\S+\s+ON\s" if partitioned else rf"\"?{re.escape(index)}\"?\s"
+    # Names may be quoted, or shell-escaped quoted (\"name\") inside a double-quoted psql -c.
+    q = r'(?:\\?")?'
+    name = rf"{q}{re.escape(index)}_\S+\s+ON\s" if partitioned else rf"{q}{re.escape(index)}{q}\s"
     pat = re.compile(rf"CREATE\s+{kind}INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+{name}", re.I)
     for rel in scripts:
         p = (root / rel).resolve()
