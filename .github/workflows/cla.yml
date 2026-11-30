@@ -66,6 +66,8 @@ jobs:
               'censgate-coder',
               'censgate-mark',
               'censgate-rosie[bot]',
+              'censgate-author[bot]',
+              'censgate-ci-author[bot]',
             ]);
 
             let prNumber;
@@ -126,7 +128,7 @@ jobs:
           path-to-signatures: signatures/version1/cla.json
           path-to-document: https://github.com/censgate/redact/blob/main/CLA.md
           branch: cla-signatures
-          allowlist: dependabot[bot],github-actions[bot],cursoragent,cursor[bot],censgate-coder,censgate-mark,censgate-rosie[bot]
+          allowlist: dependabot[bot],github-actions[bot],cursoragent,cursor[bot],censgate-coder,censgate-mark,censgate-rosie[bot],censgate-author[bot],censgate-ci-author[bot]
           custom-notsigned-prcomment: |
             Thank you for your pull request. Each human contributor must sign
             the Individual Contributor License Agreement (CLA.md) before this
@@ -164,6 +166,8 @@ jobs:
               'censgate-coder',
               'censgate-mark',
               'censgate-rosie[bot]',
+              'censgate-author[bot]',
+              'censgate-ci-author[bot]',
             ]);
             const prNumber = Number('${{ steps.resolve.outputs.pr_number }}');
             if (!Number.isInteger(prNumber) || prNumber < 1) {
