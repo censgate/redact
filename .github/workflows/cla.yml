@@ -64,7 +64,6 @@ jobs:
               'cursoragent',
               'cursor[bot]',
               'censgate-coder',
-              'censgate-qa',
               'censgate-mark',
               'censgate-rosie[bot]',
             ]);
@@ -127,7 +126,7 @@ jobs:
           path-to-signatures: signatures/version1/cla.json
           path-to-document: https://github.com/censgate/redact/blob/main/CLA.md
           branch: cla-signatures
-          allowlist: dependabot[bot],github-actions[bot],cursoragent,cursor[bot],censgate-coder,censgate-qa,censgate-mark,censgate-rosie[bot]
+          allowlist: dependabot[bot],github-actions[bot],cursoragent,cursor[bot],censgate-coder,censgate-mark,censgate-rosie[bot]
           custom-notsigned-prcomment: |
             Thank you for your pull request. Each human contributor must sign
             the Individual Contributor License Agreement (CLA.md) before this
@@ -163,7 +162,6 @@ jobs:
               'cursoragent',
               'cursor[bot]',
               'censgate-coder',
-              'censgate-qa',
               'censgate-mark',
               'censgate-rosie[bot]',
             ]);
