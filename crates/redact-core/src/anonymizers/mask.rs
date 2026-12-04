@@ -11,6 +11,7 @@ use anyhow::Result;
 pub struct MaskAnonymizer;
 
 impl MaskAnonymizer {
+    /// Create a mask anonymizer.
     pub fn new() -> Self {
         Self
     }

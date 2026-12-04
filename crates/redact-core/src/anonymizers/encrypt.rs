@@ -28,6 +28,7 @@ pub struct EncryptAnonymizer {
 }
 
 impl EncryptAnonymizer {
+    /// Create an encrypt anonymizer that derives keys from the configured password with PBKDF2.
     pub fn new() -> Self {
         Self {
             key_derivation_iterations: 100_000,
@@ -47,6 +48,7 @@ impl EncryptAnonymizer {
         }
     }
 
+    /// Set the PBKDF2 iteration count.
     pub fn with_iterations(mut self, iterations: u32) -> Self {
         self.key_derivation_iterations = iterations;
         self
@@ -201,9 +203,15 @@ impl Anonymizer for EncryptAnonymizer {
         entities: Vec<RecognizerResult>,
         config: &AnonymizerConfig,
     ) -> Result<AnonymizedResult> {
-        if self.dek.is_none() && config.encryption_key.is_none() {
-            return Err(anyhow!("Encryption key not provided"));
+        enum Key<'a> {
+            Dek(&'a [u8; 32]),
+            Password(&'a str),
         }
+        let key = match (&self.dek, config.encryption_key.as_deref()) {
+            (Some(dek), _) => Key::Dek(dek),
+            (None, Some(password)) => Key::Password(password),
+            (None, None) => return Err(anyhow!("Encryption key not provided")),
+        };
 
         // Pre-encrypt all values and build tokens
         let mut tokens = Vec::new();
@@ -214,14 +222,13 @@ impl Anonymizer for EncryptAnonymizer {
                 let original = &text[entity.start..entity.end];
 
                 // Encrypt the original value
-                let encrypted = if let Some(dek) = &self.dek {
-                    Self::seal_value_with_dek(dek, original)
-                        .unwrap_or_else(|_| base64_encode(original.as_bytes()))
-                } else {
-                    let password = config.encryption_key.as_ref().unwrap();
-                    self.encrypt_value(original, password)
+                let encrypted = match key {
+                    Key::Dek(dek) => Self::seal_value_with_dek(dek, original)
+                        .unwrap_or_else(|_| base64_encode(original.as_bytes())),
+                    Key::Password(password) => self
+                        .encrypt_value(original, password)
                         .map(|(encoded, _)| encoded)
-                        .unwrap_or_else(|_| base64_encode(original.as_bytes()))
+                        .unwrap_or_else(|_| base64_encode(original.as_bytes())),
                 };
 
                 // Create token

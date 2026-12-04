@@ -1,3 +1,5 @@
+//! Tests of the `redact-verify` command line.
+
 use assert_cmd::Command;
 use serde_json::json;
 use sha2::{Digest, Sha256};

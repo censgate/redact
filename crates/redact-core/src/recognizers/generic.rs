@@ -82,8 +82,16 @@ const STOPWORDS: &[&str] = &[
     "your_key_here",
 ];
 
+#[allow(
+    clippy::expect_used,
+    reason = "pattern literals are fixed at compile time and exercised by the unit tests"
+)]
+fn static_regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("static regex literal")
+}
+
 lazy_static! {
-    static ref ASSIGNMENT: Regex = Regex::new(
+    static ref ASSIGNMENT: Regex = static_regex(
         r#"(?x)(?i)
         (?:^|[\s;{,])
         (?:export\s+|-\s*e\s+)?
@@ -94,23 +102,22 @@ lazy_static! {
         ["']?
         (?P<value>[^\s"'<>,;]+)
         "#
-    )
-    .expect("assignment regex");
+    );
     static ref BEARER: Regex =
-        Regex::new(r#"(?i)(?:^|[\s;])Authorization\s*:\s*Bearer\s+(?P<value>[^\s"'<>,;]+)"#)
-            .expect("bearer regex");
+        static_regex(r#"(?i)(?:^|[\s;])Authorization\s*:\s*Bearer\s+(?P<value>[^\s"'<>,;]+)"#);
     static ref UUID_RE: Regex =
-        Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-            .expect("uuid regex");
-    static ref HEX_COLOR: Regex =
-        Regex::new(r"(?i)^#?(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$").expect("hex color regex");
+        static_regex(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+    static ref HEX_COLOR: Regex = static_regex(r"(?i)^#?(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$");
 }
 
 /// How the left-hand side of an assignment should be treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LhsClass {
+    /// The key names a secret (for example `password`, `api_key`).
     Secret,
+    /// The key names a digest or checksum, which is not a secret.
     Digest,
+    /// Any other key.
     Other,
 }
 
@@ -268,6 +275,7 @@ pub struct GenericSecretRecognizer {
 }
 
 impl GenericSecretRecognizer {
+    /// Create the recognizer.
     pub fn new() -> Self {
         Self {
             name: "GenericSecretRecognizer".to_string(),

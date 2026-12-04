@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
+//! `redact-scan` binary: read-only Postgres PII discovery.
+
 use clap::Parser;
 use redact_scan::cli::{Cli, OutputFormat};
 use redact_scan::detect::fail_on_matches;

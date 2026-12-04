@@ -1,3 +1,5 @@
+//! `redact-verify`: offline verifier for Censgate ledger evidence packs.
+
 mod evaluate;
 mod leaves;
 mod merkle;

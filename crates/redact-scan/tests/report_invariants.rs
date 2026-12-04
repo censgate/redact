@@ -1,3 +1,5 @@
+//! Invariants of the scan report.
+
 use chrono::{TimeZone, Utc};
 use redact_core::EntityType;
 use redact_scan::layers::ScanLayer;

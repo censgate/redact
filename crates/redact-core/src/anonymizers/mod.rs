@@ -2,10 +2,15 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
+/// Reversible AES-256-GCM encryption.
 pub mod encrypt;
+/// Irreversible hashing.
 pub mod hash;
+/// Partial masking.
 pub mod mask;
+/// Anonymizer lookup by strategy.
 pub mod registry;
+/// Replacement with placeholder text.
 pub mod replace;
 
 pub use registry::AnonymizerRegistry;

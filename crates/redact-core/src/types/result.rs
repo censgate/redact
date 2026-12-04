@@ -35,6 +35,7 @@ pub struct RecognizerResult {
 }
 
 impl RecognizerResult {
+    /// Create a result for `entity_type` at byte span `start..end`.
     pub fn new(
         entity_type: EntityType,
         start: usize,

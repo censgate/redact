@@ -77,6 +77,7 @@ impl TokenMapStore for GatedStore {
     }
 
     async fn get(&self, tenant: &str, session: &str) -> Result<Vec<TokenMapping>, TokenMapError> {
+        #[allow(deprecated, reason = "try_update is newer than the 1.88 MSRV")]
         let gated = self
             .gated_reads_left
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))

@@ -11,91 +11,157 @@ use std::fmt;
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EntityType {
     // Personal identifiers (NER-based)
+    /// Person name.
     Person,
+    /// Geographic location.
     Location,
+    /// Organization name.
     Organization,
+    /// Date or time expression.
     DateTime,
 
     // Contact information
+    /// Email address.
     EmailAddress,
+    /// Phone number.
     PhoneNumber,
+    /// IPv4 or IPv6 address.
     IpAddress,
+    /// URL.
     Url,
+    /// Domain name.
     DomainName,
 
     // Financial
+    /// Payment card number.
     CreditCard,
+    /// International Bank Account Number.
     Iban,
+    /// IBAN code (Presidio name).
     IbanCode,
+    /// US bank account number.
     UsBankNumber,
 
     // US-specific identifiers
+    /// US Social Security number.
     UsSsn,
+    /// US driver license number.
     UsDriverLicense,
+    /// US passport number.
     UsPassport,
+    /// US ZIP code.
     UsZipCode,
 
     // UK-specific identifiers
+    /// UK NHS number.
     UkNhs,
+    /// UK National Insurance number.
     UkNino,
+    /// UK postcode.
     UkPostcode,
+    /// UK driving licence number.
     UkDriverLicense,
+    /// UK passport number.
     UkPassportNumber,
+    /// UK landline phone number.
     UkPhoneNumber,
+    /// UK mobile phone number.
     UkMobileNumber,
+    /// UK bank sort code.
     UkSortCode,
+    /// UK Companies House number.
     UkCompanyNumber,
 
     // Healthcare
+    /// Medical license number.
     MedicalLicense,
+    /// Medical record number.
     MedicalRecordNumber,
 
     // Generic identifiers
+    /// Passport number, not country specific.
     PassportNumber, // Generic, non-country specific
+    /// Age.
     Age,
+    /// ISBN.
     Isbn,
+    /// PO box address.
     PoBox,
 
     // Crypto
+    /// Cryptocurrency wallet address.
     CryptoWallet,
+    /// Bitcoin address.
     BtcAddress,
+    /// Ethereum address.
     EthAddress,
 
     // Technical
+    /// GUID or UUID.
     Guid,
+    /// MAC address.
     MacAddress,
+    /// MD5 digest.
     Md5Hash,
+    /// SHA-1 digest.
     Sha1Hash,
+    /// SHA-256 digest.
     Sha256Hash,
 
     // Secrets and credentials
+    /// PEM private key block.
     PrivateKey,
+    /// JSON Web Token.
     JwtToken,
+    /// AWS access key ID.
     AwsAccessKey,
+    /// GitHub token.
     GithubToken,
+    /// GitLab token.
     GitlabToken,
+    /// Slack token.
     SlackToken,
+    /// Slack incoming webhook URL.
     SlackWebhook,
+    /// Stripe API key.
     StripeApiKey,
+    /// Google API key.
     GoogleApiKey,
+    /// OpenAI API key.
     OpenAiApiKey,
+    /// Anthropic API key.
     AnthropicApiKey,
+    /// npm token.
     NpmToken,
+    /// PyPI token.
     PyPiToken,
+    /// SendGrid API key.
     SendGridApiKey,
+    /// Twilio API key.
     TwilioApiKey,
+    /// Telegram bot token.
     TelegramBotToken,
+    /// HashiCorp Vault token.
     HashicorpVaultToken,
+    /// Database connection string with credentials.
     DatabaseConnectionString,
+    /// Hugging Face token.
     HuggingFaceToken,
+    /// Databricks token.
     DatabricksToken,
+    /// DigitalOcean token.
     DigitalOceanToken,
+    /// Notion API key.
     NotionApiKey,
+    /// Perplexity API key.
     PerplexityApiKey,
+    /// Credentials in HTTP basic auth.
     HttpBasicAuth,
+    /// High-entropy secret assigned to a secret-like key (see `docs/secrets-detection.md`).
     GenericSecret,
 
     // Generic
+    /// User-defined entity type, serialized as its own name.
     Custom(String),
 }
 

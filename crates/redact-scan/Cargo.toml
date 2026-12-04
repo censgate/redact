@@ -46,3 +46,6 @@ tokio = { workspace = true }
 sqlx = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

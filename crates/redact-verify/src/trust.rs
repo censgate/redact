@@ -2,6 +2,7 @@
 //! EUTL snapshot date: 2026-08-15 (`trust/eutl-2026-08-15/`).
 
 pub const ANCHOR_KEY_ID: &str = "censgate-anchor-ecdsa-p256-v1";
+#[allow(dead_code, reason = "pins the snapshot date next to the anchors")]
 pub const EUTL_SNAPSHOT: &str = "2026-08-15";
 
 /// Known global anchor key ids. Values are PEM placeholders until production

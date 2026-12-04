@@ -9,66 +9,107 @@ use std::collections::HashMap;
 /// Policy for PII detection and anonymization
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Policy {
+    /// Unique policy identifier.
     pub id: String,
+    /// Machine-readable policy name.
     pub name: String,
+    /// Human-readable policy name.
     pub display_name: String,
+    /// Organization that owns the policy.
     pub organization_id: String,
+    /// Lifecycle status; only active policies apply.
     pub status: PolicyStatus,
+    /// Ordering among policies; higher values win.
     pub priority: u32,
+    /// Free-text description.
     pub description: String,
+    /// Conditions that must hold for the policy to apply.
     pub conditions: Vec<PolicyCondition>,
+    /// Per-pattern detection and anonymization rules.
     pub pattern_rules: Vec<PatternRule>,
+    /// Defaults for redaction.
     pub redaction_config: RedactionConfig,
+    /// Actions taken when the policy applies.
     pub actions: PolicyActions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// Lifecycle status of a [`Policy`].
 pub enum PolicyStatus {
+    /// The policy is in force.
     Active,
+    /// The policy is disabled.
     Inactive,
+    /// The policy is being edited and not in force.
     Draft,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// A condition on request context that gates a [`Policy`].
 pub struct PolicyCondition {
+    /// Context field the condition reads.
     pub field: String,
+    /// Comparison applied to the field.
     pub operator: ConditionOperator,
+    /// Value the field is compared with.
     pub value: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// Comparison used by a [`PolicyCondition`].
 pub enum ConditionOperator {
+    /// Field equals the value.
     Equals,
+    /// Field differs from the value.
     NotEquals,
+    /// Field contains the value.
     Contains,
+    /// Field does not contain the value.
     NotContains,
+    /// Field is greater than the value.
     GreaterThan,
+    /// Field is less than the value.
     LessThan,
+    /// Field matches the value as a regular expression.
     Regex,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Detection and anonymization rule for one pattern.
 pub struct PatternRule {
+    /// Identifier of the pattern, usually an entity type name.
     pub pattern_id: String,
+    /// Human-readable rule name.
     pub name: String,
+    /// Whether the rule is active.
     pub enabled: bool,
+    /// Redaction mode for matches of this pattern.
     pub mode: String,
+    /// Anonymization strategy name (for example `replace`, `mask`, `hash`).
     pub strategy: String,
+    /// Minimum confidence score for a match to count.
     pub confidence: f32,
+    /// Replacement text used by the `replace` strategy.
     pub replacement: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Policy-wide redaction defaults.
 pub struct RedactionConfig {
+    /// Redaction mode used when a rule sets none.
     pub default_mode: String,
+    /// Entity categories the policy covers.
     pub enabled_categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Actions a [`Policy`] takes when it applies.
 pub struct PolicyActions {
+    /// Action name.
     pub action: String,
+    /// Request fields to redact.
     pub redact_fields: Vec<String>,
 }
 

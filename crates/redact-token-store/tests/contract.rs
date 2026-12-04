@@ -1,3 +1,5 @@
+//! Contract tests shared by token store backends.
+
 use redact_token_store::{
     ContextState, Entry, Error, LegacyImport, LegacyValue, Scope, TokenStore, Vault, MAX_BATCH,
 };

@@ -32,6 +32,14 @@
 //! | [`telemetry`] | OpenTelemetry traces, metrics and logs |
 //! | [`audit`] | Audit records emitted as OpenTelemetry log records |
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::dbg_macro
+)]
+
 pub mod audit;
 pub mod auth;
 pub mod config;

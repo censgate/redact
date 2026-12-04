@@ -2,6 +2,16 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
+//! `redact-api` binary entry point.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::dbg_macro
+)]
+
 use redact_api::server::{ApiServer, ServerConfig};
 use redact_core::{
     recognizers::{pattern::PatternRecognizer, RecognizerRegistry},

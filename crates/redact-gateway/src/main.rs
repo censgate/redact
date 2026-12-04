@@ -4,15 +4,26 @@
 
 //! `redact-gateway` binary entry point.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::dbg_macro
+)]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use redact_gateway::config::{env as config_env, ConfigSourceKind, ResolvedConfig};
+#[cfg(unix)]
 use redact_gateway::server::reload_config;
 use redact_gateway::GatewayServer;
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(unix)]
+use tracing::warn;
 
 /// OpenAI-compatible privacy gateway.
 ///
@@ -154,7 +165,10 @@ impl Cli {
         for (key, value) in overrides {
             // SAFETY: configuration is resolved before any worker thread is
             // spawned, so no other thread can be reading the environment.
-            unsafe { std::env::set_var(key, value) };
+            #[allow(unsafe_code, reason = "std::env::set_var is unsafe since Rust 2024")]
+            unsafe {
+                std::env::set_var(key, value)
+            };
         }
 
         ResolvedConfig::load().context("could not resolve configuration")

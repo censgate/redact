@@ -1448,7 +1448,7 @@ async fn retire_is_terminal_isolated_and_resilient_over_http() {
             router.clone(),
             "/v1/vault/context",
             json!({"vault":{"context_id":doomed}}),
-            &a,
+            a,
         )
         .await;
         assert_eq!(erased.status, StatusCode::OK, "{}", erased.body);
@@ -1458,7 +1458,7 @@ async fn retire_is_terminal_isolated_and_resilient_over_http() {
         router.clone(),
         "/v1/vault/context/verify",
         json!({"vault":{"context_id":doomed}}),
-        &a,
+        a,
     )
     .await;
     assert_eq!(verified.json()["state"], "absent");

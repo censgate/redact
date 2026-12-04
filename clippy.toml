@@ -1,0 +1,7 @@
+# Tests may unwrap, expect, panic and dbg!; the crate-root denies in
+# redact-core, redact-api, redact-gateway and redact-token-store apply to
+# non-test code only (ENG-266).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true

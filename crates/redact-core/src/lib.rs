@@ -43,11 +43,24 @@
 //! println!("Anonymized: {}", anonymized.text);
 //! ```
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::dbg_macro
+)]
+
+/// Anonymization strategies.
 pub mod anonymizers;
+/// Analyzer engine that runs recognizers and anonymizers.
 pub mod engine;
+/// Policies that filter and configure detection.
 pub mod policy;
+/// Pattern and secret recognizers.
 pub mod recognizers;
 pub mod trace;
+/// Entity types and result types.
 pub mod types;
 pub mod utf8;
 

@@ -243,7 +243,9 @@ impl Default for RecognizerRegistry {
 /// Statistics about a recognizer registry
 #[derive(Debug, Clone)]
 pub struct RegistryStats {
+    /// Number of registered recognizers.
     pub recognizer_count: usize,
+    /// Number of recognizers per entity type.
     pub entity_coverage: HashMap<EntityType, usize>,
 }
 

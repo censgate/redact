@@ -17,7 +17,12 @@ pub enum ContextState {
     /// A context created through the native storage API, without legacy import.
     Active,
     /// Frozen source imported; cleanup completion survives retries/restarts.
-    Imported { source: String, legacy_clean: bool },
+    Imported {
+        /// Identifier of the frozen legacy source.
+        source: String,
+        /// Whether legacy cleanup has completed.
+        legacy_clean: bool,
+    },
     /// Permanently fenced against future interning/import.
     Retired,
 }
@@ -25,16 +30,22 @@ pub enum ContextState {
 /// Decrypted legacy material is confined to the privacy facade. Deliberately
 /// not Debug or Serialize; never log this value or send it to a backend.
 pub struct LegacyValue {
+    /// Legacy token text.
     pub token: String,
+    /// Entity kind of the token.
     pub kind: String,
+    /// Decrypted original value.
     pub original: String,
+    /// Expiry as Unix epoch milliseconds.
     pub expires_ms: i64,
 }
 
 /// Backend import payload contains keyed hashes and authenticated ciphertext.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LegacyImport {
+    /// Identifier of the frozen legacy source.
     pub source: String,
+    /// Keyed, encrypted entries to import.
     pub entries: Vec<Entry>,
     /// Legacy by-value keys shared across entity types, including PERSON
     /// normalization. Every label remains resolvable, including duplicate aliases.

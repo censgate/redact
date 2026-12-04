@@ -14,6 +14,7 @@ pub struct ReplaceAnonymizer {
 }
 
 impl ReplaceAnonymizer {
+    /// Create a replace anonymizer with no custom replacements.
     pub fn new() -> Self {
         Self {
             custom_replacements: HashMap::new(),
