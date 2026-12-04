@@ -210,6 +210,9 @@ Before committing:
 2. `cargo clippy --all-targets --all-features -- -D warnings` - No warnings
 3. `cargo test --workspace` - All tests pass
 4. Commit messages follow Conventional Commits
+5. Token store schema changes are new numbered files under
+   `crates/redact-token-store/migrations/`, never edits to `src/schema.sql`
+   (see that crate's README, Schema changes)
 
 ## Environment
 

@@ -33,6 +33,13 @@ def ready(process, port):
         except OSError: time.sleep(.1)
     raise RuntimeError('local dependency did not become ready')
 
+def apply_schema(psql, root):
+    """Apply the v1 baseline, then each numbered migration in its own transaction."""
+    store = root/'crates/redact-token-store'
+    run(psql + ['-f', str(store/'src/schema.sql')], stdout=subprocess.DEVNULL)
+    for migration in sorted((store/'migrations').glob('*.sql')):
+        run(psql + ['--single-transaction', '-f', str(migration)], stdout=subprocess.DEVNULL)
+
 def main():
     from preflight_contract import exercise as preflight_contract
     root = pathlib.Path(__file__).resolve().parents[2]
@@ -50,14 +57,14 @@ def main():
             ready(processes[0], pgport)
             psql = [str(pgbin/'psql'), '-h', '127.0.0.1', '-p', str(pgport), '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
             verify_postgres(processes[0], psql, work/'pg')
-            run(psql + ['-f', str(root/'crates/redact-token-store/src/schema.sql')], stdout=subprocess.DEVNULL)
+            apply_schema(psql, root)
             verify_postgres(processes[0], psql, work/'pg')
             run(psql + ['-c', 'CREATE ROLE token_runtime LOGIN NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA redact_tokens_v1 TO token_runtime; GRANT SELECT,INSERT,UPDATE,DELETE ON redact_tokens_v1.contexts,redact_tokens_v1.entries,redact_tokens_v1.aliases TO token_runtime;'], stdout=subprocess.DEVNULL)
             verify_postgres(processes[0], psql, work/'pg')
             run(psql + ['-c', 'CREATE DATABASE token_shard_fixture'], stdout=subprocess.DEVNULL)
             shard_psql = psql + ['-d', 'token_shard_fixture']
             verify_postgres(processes[0], shard_psql, work/'pg')
-            run(shard_psql + ['-f', str(root/'crates/redact-token-store/src/schema.sql')], stdout=subprocess.DEVNULL)
+            apply_schema(shard_psql, root)
             for connection in [psql, shard_psql]:
                 verify_postgres(processes[0], connection, work/'pg')
                 run(connection + ['-c', "GRANT USAGE ON SCHEMA redact_tokens_v1 TO token_runtime; GRANT SELECT,INSERT,UPDATE,DELETE ON redact_tokens_v1.contexts,redact_tokens_v1.entries,redact_tokens_v1.aliases TO token_runtime; GRANT SELECT ON redact_tokens_v1.configuration TO token_runtime; INSERT INTO redact_tokens_v1.configuration VALUES(true, repeat('a',64), 'synthetic-shard');"], stdout=subprocess.DEVNULL)
