@@ -43,13 +43,25 @@ def check(cond, message):
         raise PolicyError(message)
 
 
+def _workflow_loader(yaml):
+    """SafeLoader with YAML 1.2 booleans, as GitHub reads workflows (`on`, `off` stay strings)."""
+    class Loader(yaml.SafeLoader):
+        pass
+    Loader.yaml_implicit_resolvers = {
+        k: [(tag, rx) for tag, rx in v if tag != 'tag:yaml.org,2002:bool']
+        for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+    Loader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|True|TRUE|false|False|FALSE)$'),
+                                 list('tTfF'))
+    return Loader
+
+
 def inventory(root):
     """Return (jobs, advisory_steps) declared under root/.github/workflows."""
     import yaml  # validation only; `run` stays stdlib so it works on every runner
 
     jobs, steps = set(), set()
     for path in sorted((root / '.github/workflows').glob('*.y*ml')):
-        workflow = yaml.safe_load(path.read_text())
+        workflow = yaml.load(path.read_text(), Loader=_workflow_loader(yaml))
         check(isinstance(workflow, dict) and isinstance(workflow.get('jobs'), dict),
               f'{path.name}: no top-level jobs: block')
         for job, spec in workflow['jobs'].items():
@@ -173,6 +185,7 @@ def self_test():
                             '      - name: strict\n        run: true\n'
                             '        with:\n          continue-on-error: false\n'
                             '    continue-on-error: false\n')
+    yaml12_wf = workflow + '  off:\n    runs-on: x\n    steps:\n      - name: Off\n        continue-on-error: true\n        run: true\n'
     job_level_wf = workflow.replace('    runs-on: x\n', '    runs-on: x\n    continue-on-error: true\n')
     owner = {'owner': '@owner'}
     base = {'version': 1, 'rerun': {'max_reruns': 1}, 'advisory_steps': {}}
@@ -212,6 +225,9 @@ def self_test():
          {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}},
           'advisory_steps': {k: {'classification': 'non-blocking', 'reason': 'r', **owner}
                              for k in ('w.yml/build/soft', 'w.yml/build/inline # soft')}}, None),
+        ('validate: on/off job and step names stay strings', yaml12_wf,
+         {**base, 'checks': {k: {'classification': 'blocking', **owner} for k in ('w.yml/build', 'w.yml/off')},
+          'advisory_steps': {'w.yml/off/Off': {'classification': 'non-blocking', 'reason': 'r', **owner}}}, None),
         ('validate: job-level continue-on-error fails', job_level_wf,
          {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'job-level'),
         ('validate: more than one rerun fails', workflow,
