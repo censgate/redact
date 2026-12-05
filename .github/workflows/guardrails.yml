@@ -1,0 +1,112 @@
+# Deterministic guardrails that must pass before review. Every step is
+# blocking: no continue-on-error.
+name: guardrails
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: guardrails-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Secret and identity scan: self-test that a fake token and ten_/agt_/usr_
+  # hex or UUID IDs fail, then scan the commit range and the tree with
+  # .gitleaks.toml.
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d "${RUNNER_TEMP}/gitleaks.XXXXXX")"
+          tarball="${tmp}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "${tarball}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum -c -
+          tar xzf "${tarball}" -C "${tmp}" gitleaks
+          sudo mv "${tmp}/gitleaks" /usr/local/bin/gitleaks
+          rm -rf "${tmp}"
+          gitleaks version
+
+      - name: Self-test (rejects fake token and ten_/agt_/usr_ IDs, passes corrections)
+        run: bash scripts/check-gitleaks.sh --self-test
+
+      - name: Scan new commits
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE}" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            range="${HEAD_SHA}~1..${HEAD_SHA}"
+          else
+            range="${BASE}..${HEAD_SHA}"
+          fi
+          echo "Scanning ${range}"
+          gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--no-merges ${range}" .
+
+      - name: Scan tree
+        run: gitleaks dir --config .gitleaks.toml --redact --no-banner .
+
+  # CI check policy: every workflow job is classified with an owner in
+  # .github/ci-checks.json; a downgrade needs the policy class.
+  # See docs/ci-check-policy.md.
+  ci-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install hash-pinned PyYAML
+        run: |
+          set -euo pipefail
+          req="${RUNNER_TEMP}/pyyaml-requirements.txt"
+          cat > "${req}" <<'EOF'
+          PyYAML==6.0.2 \
+              --hash=sha256:8824b5a04a04a047e72eea5cec3bc266db09e35de6bdfe34c9436ac5ee27d237 \
+              --hash=sha256:ec031d5d2feb36d1d1a24380e4db6d43695f3748343d99434e6f5f9156aaa2ed \
+              --hash=sha256:5d225db5a45f21e78dd9358e58a98702a0302f2659a3c6cd320564b75b86f47c \
+              --hash=sha256:3ad2a3decf9aaba3d29c8f537ac4b243e36bef957511b4766cb0057d32b0be85 \
+              --hash=sha256:1f71ea527786de97d1a0cc0eacd1defc0985dcf6b3f17bb77dcfc8c34bec4dc5 \
+              --hash=sha256:80bab7bfc629882493af4aa31a4cfa43a4c57c83813253626916b8c7ada83476 \
+              --hash=sha256:0ffe8360bab4910ef1b9e87fb812d8bc0a308b0d0eef8c8f44e0254ab3b07133 \
+              --hash=sha256:70b189594dbe54f75ab3a1acec5f1e3faa7e8cf2f1e08d9b561cb41b845f69d5 \
+              --hash=sha256:d584d9ec91ad65861cc08d42e834324ef890a082e591037abe114850ff7bbc3e
+          EOF
+          python3 -m pip install --disable-pip-version-check --no-deps --require-hashes \
+            --target "${RUNNER_TEMP}/pyyaml" -r "${req}"
+
+      # Before any PR-controlled code runs in this job, so the PR cannot tamper
+      # with the runner, PyYAML or the base script.
+      - name: Validate .github/ci-checks.json (base script on pull_request)
+        if: github.event_name == 'pull_request'
+        env:
+          PYTHONPATH: ${{ runner.temp }}/pyyaml
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          if git cat-file -e "${BASE_SHA}:scripts/ci-checks.py" 2>/dev/null; then
+            git show "${BASE_SHA}:scripts/ci-checks.py" > "${RUNNER_TEMP}/ci-checks-base.py"
+            python3 "${RUNNER_TEMP}/ci-checks-base.py" --validate --root "$PWD"
+          else
+            echo "::notice::base commit ${BASE_SHA} does not yet contain scripts/ci-checks.py; skipping base-script cross-check"
+          fi
+
+      - name: Self-test (validator and bounded-rerun fixtures)
+        env:
+          PYTHONPATH: ${{ runner.temp }}/pyyaml
+        run: python3 scripts/ci-checks.py --self-test
+
+      - name: Validate .github/ci-checks.json (head script)
+        env:
+          PYTHONPATH: ${{ runner.temp }}/pyyaml
+        run: python3 scripts/ci-checks.py --validate

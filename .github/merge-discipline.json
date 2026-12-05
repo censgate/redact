@@ -28,6 +28,11 @@
     ".github/merge-discipline.json",
     ".github/review-policy.json",
     "scripts/merge-discipline.py",
+    ".gitleaks.toml",
+    ".github/ci-checks.json",
+    "scripts/ci-checks.py",
+    "scripts/check-gitleaks.sh",
+    "testdata/gitleaks/**",
     "testdata/merge-discipline/**"
   ],
   "intents_dir": null,

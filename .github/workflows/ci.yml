@@ -56,8 +56,50 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace --all-features
 
+      # One bounded rerun, flaky reported (docs/ci-check-policy.md).
+      # On pull_request, execute the runner script from the base ref so a PR
+      # cannot weaken its own rerun gate without touching this workflow.
       - name: Run tests
-        run: cargo test --workspace --all-features
+        id: run-tests
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          GITHUB_PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+        run: |
+          set -euo pipefail
+          PY="$(command -v python3 || command -v python)"
+          RUNNER_SCRIPT="scripts/ci-checks.py"
+          if [ -n "${BASE_SHA}" ]; then
+            git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+            if git cat-file -e "${BASE_SHA}:scripts/ci-checks.py" 2>/dev/null; then
+              RUNNER_SCRIPT="${RUNNER_TEMP}/ci-checks-runner.py"
+              git show "${BASE_SHA}:scripts/ci-checks.py" > "${RUNNER_SCRIPT}"
+            else
+              echo "::notice::base commit ${BASE_SHA} does not yet contain scripts/ci-checks.py; using head script"
+            fi
+          fi
+          OUT_DIR="${RUNNER_TEMP}/ci-checks-test"
+          rc=0
+          "$PY" "${RUNNER_SCRIPT}" run \
+            --name "test (${{ matrix.os }}, ${{ matrix.rust }})" \
+            --output "${OUT_DIR}" -- \
+            cargo test --workspace --all-features || rc=$?
+          if [ -f "${OUT_DIR}/report.json" ]; then
+            status="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "${OUT_DIR}/report.json")"
+            if [ "${status}" != "passed" ]; then
+              echo "upload_report=true" >> "${GITHUB_OUTPUT}"
+            fi
+          fi
+          exit "${rc}"
+
+      - name: Upload flaky or failed test report
+        if: always() && steps.run-tests.outputs.upload_report == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-checks-test-${{ matrix.os }}-${{ matrix.rust }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-checks-test
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Run doc tests
         run: cargo test --workspace --doc
