@@ -81,7 +81,7 @@ jobs:
               --hash=sha256:70b189594dbe54f75ab3a1acec5f1e3faa7e8cf2f1e08d9b561cb41b845f69d5 \
               --hash=sha256:d584d9ec91ad65861cc08d42e834324ef890a082e591037abe114850ff7bbc3e
           EOF
-          python3 -m pip install --disable-pip-version-check --no-deps --require-hashes \
+          python3 -I -m pip install --disable-pip-version-check --no-deps --require-hashes \
             --target "${RUNNER_TEMP}/pyyaml" -r "${req}"
 
       # Before any PR-controlled code runs in this job, so the PR cannot tamper
