@@ -28,10 +28,21 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
+      - name: Checker on this branch
+        id: present
+        run: |
+          if [ -f scripts/merge-discipline.py ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::branch predates merge-discipline; rebase on main to get the report"
+          fi
+
       - name: Self-test
+        if: steps.present.outputs.ok == 'true'
         run: python3 scripts/merge-discipline.py --self-test
 
       - name: Fetch base
+        if: steps.present.outputs.ok == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -39,6 +50,7 @@ jobs:
           git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "${BASE_SHA}"
 
       - name: Reviews
+        if: steps.present.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -47,6 +59,7 @@ jobs:
           gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews" | jq -s 'add // []' > "${RUNNER_TEMP}/reviews.json"
 
       - name: Check PR
+        if: steps.present.outputs.ok == 'true'
         run: |
           set -euo pipefail
           python3 scripts/merge-discipline.py \
@@ -55,7 +68,7 @@ jobs:
             --json-out "${RUNNER_TEMP}/merge-discipline.json"
 
       - name: Upload result
-        if: always()
+        if: always() && steps.present.outputs.ok == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: merge-discipline
