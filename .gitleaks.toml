@@ -1,4 +1,4 @@
-# gitleaks config for censgate/redact (agent-guardrails O3, ENG-285).
+# gitleaks config for redact.
 # CI: .github/workflows/guardrails.yml (self-test, commit range, tree).
 # Local: `bash scripts/check-gitleaks.sh --self-test`, `gitleaks dir --config .gitleaks.toml .`
 #
@@ -9,9 +9,8 @@
 [extend]
 useDefault = true
 
-# G3: real Censgate IDs are a prefix plus 32 random hex chars, or a UUID. The
-# entropy floor lets synthetic fixtures such as ten_aaaa... through. Same rule
-# as censgate/platform .gitleaks.toml.
+# Real-looking tenant, agent, or user IDs (prefix + 32 hex chars or a UUID).
+# The entropy floor lets synthetic fixtures such as ten_aaaa... through.
 [[rules]]
 id = "platform-generated-id"
 description = "Real-looking tenant, agent or user ID; use a synthetic ID (ten_example_one)"

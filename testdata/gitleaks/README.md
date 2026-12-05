@@ -1,4 +1,4 @@
-# gitleaks self-test fixtures (O3, G2/G3)
+# gitleaks self-test fixtures
 
 `scripts/check-gitleaks.sh --self-test` scans each fixture with `.gitleaks.toml`,
 both as a commit range (`gitleaks git`) and as a tree (`gitleaks dir`).

@@ -1,9 +1,7 @@
 # CI check policy
 
-Same policy as censgate/platform `docs/ci-check-policy.md` (agent-guardrails
-O6, ENG-285). Policy data: `.github/ci-checks.json`. Checker:
-`scripts/ci-checks.py` (canonical copy in censgate/redact, byte-identical in
-glovebox and cloud-infrastructure).
+Policy data lives in `.github/ci-checks.json` and is enforced by
+`scripts/ci-checks.py`.
 
 ## Classification
 
@@ -11,11 +9,12 @@ glovebox and cloud-infrastructure).
   `classification` and an `owner`. A new, renamed or deleted job without a
   matching entry fails `guardrails / ci-checks`.
 - `blocking` is the default. `advisory` and `internal` are downgrades: each
-  needs `"class": "policy"` and a `reason`, so it goes through the policy change
-  class (sensitive-tier review verdicts). A downgrade without the policy class
-  fails validation.
-- Every `continue-on-error: true` step is listed under `advisory_steps` as
-  `non-blocking` with an owner and reason.
+  needs `"class": "policy"` and a `reason` so it goes through elevated review.
+  A downgrade without the policy class fails validation.
+- Every step with a `continue-on-error` value other than literal `false`
+  (including `true`, strings such as `yes`/`on`/`"false"`, or expressions) is
+  listed under `advisory_steps` as `non-blocking` with an owner and reason.
+  Job-level `continue-on-error` values other than literal `false` are rejected.
 
 ## Bounded rerun
 
@@ -24,9 +23,23 @@ Test steps run through `scripts/ci-checks.py run --name NAME -- CMD`:
 - A failed command is rerun exactly once (`rerun.max_reruns: 1`), on the same
   commit, tracked diff and untracked files. If the checkout changed, the check
   fails closed without a rerun.
-- Fail then pass is reported as flaky (a warning annotation, the job summary
-  and `report.json` with the commit and both attempts) and does not block.
+- Fail then pass is reported as flaky and never passes quietly: it emits a
+  warning annotation, writes a job summary with the first-attempt failure tail,
+  and uploads `report.json`, `first.log`, and `rerun.log` as a 90-day workflow
+  artifact so nondeterministic detector regressions remain visible and
+  auditable.
 - Fail twice blocks.
+
+## Base-ref execution on pull requests
+
+- On `pull_request` events, both `.github/workflows/ci.yml` (rerun wrapper) and
+  `.github/workflows/guardrails.yml` (policy validator) fetch and execute
+  `scripts/ci-checks.py` from `github.event.pull_request.base.sha`, preventing
+  a PR from weakening the checker script to bypass its own gate.
+- Workflow YAML files themselves execute from the PR head under GitHub Actions
+  `pull_request` semantics (we intentionally do not use `pull_request_target`
+  when executing untrusted PR code); workflow and policy edits are protected by
+  `CODEOWNERS` and branch protection.
 
 Local checks:
 

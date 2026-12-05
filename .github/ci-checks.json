@@ -2,217 +2,217 @@
   "version": 1,
   "rerun": {
     "max_reruns": 1,
-    "scope": "one rerun of the failed check command on the same checkout; fail then pass is flaky and non-blocking; persistent failure or a changed checkout blocks"
+    "scope": "one rerun of the failed check command on the same checkout; fail then pass is flaky (annotated, summarized, artifact uploaded) and non-blocking; persistent failure or a changed checkout blocks"
   },
   "checks": {
     "cargo-update.yml/cargo-update": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/benchmarks": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/coverage": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/doc-examples": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/docker-base-compat": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/docker-images": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/facts": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/gateway-examples": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/links": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/lint": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/msrv": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/multilingual-coverage": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/public-hygiene": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/redact-scan-integration": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/release-scripts": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/security-audit": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/test": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ci.yml/wasm": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "cla.yml/CLAAssistant": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "create-release-tag.yml/create-tag": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "guardrails.yml/ci-checks": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "guardrails.yml/gitleaks": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "merge-discipline.yml/merge-discipline": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ner-base.yml/build-base": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "ner-base.yml/merge-manifest": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "nightly.yml/links": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "nightly.yml/msrv": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "nightly.yml/public-hygiene": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "nightly.yml/security-audit": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "nightly.yml/test": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "prepare-release.yml/prepare": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "publish-crates.yml/publish": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/build-binaries": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/create-release": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/docker": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/docker-full": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/docker-gateway": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/publish-crates": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/stranger-path": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "release.yml/verify-pushed-images": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "stale.yml/stale": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     },
     "token-store.yml/contract": {
       "classification": "blocking",
-      "owner": "@censgate-mark"
+      "owner": "@censgate/maintainers"
     }
   },
   "advisory_steps": {
     "release.yml/publish-crates/Publish redact-api": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     },
     "release.yml/publish-crates/Publish redact-cli": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     },
     "release.yml/publish-crates/Publish redact-core": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     },
     "release.yml/publish-crates/Publish redact-gateway": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     },
     "release.yml/publish-crates/Publish redact-ner": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     },
     "release.yml/publish-crates/Publish redact-scan": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     },
     "release.yml/publish-crates/Publish redact-token-store": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     },
     "release.yml/publish-crates/Publish redact-verify": {
       "classification": "non-blocking",
-      "owner": "@censgate-mark",
+      "owner": "@censgate/maintainers",
       "reason": "crates.io publish is idempotent per version; a version already published fails the step and publish-crates.yml republishes"
     }
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-test for the secret and identity scan (G2/G3, intent agent-guardrails O3).
+# Self-test for the secret and identity scan.
 # Proves .gitleaks.toml rejects every fixture under testdata/gitleaks/fail and
 # accepts every correction under testdata/gitleaks/pass, both as a commit range
 # (`gitleaks git`, the CI "Scan new commits" step) and as a tree (`gitleaks
