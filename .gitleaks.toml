@@ -1,0 +1,63 @@
+# gitleaks config for censgate/redact (agent-guardrails O3, ENG-285).
+# CI: .github/workflows/guardrails.yml (self-test, commit range, tree).
+# Local: `bash scripts/check-gitleaks.sh --self-test`, `gitleaks dir --config .gitleaks.toml .`
+#
+# Allowlists here are narrow on purpose: each one names a rule, a path and the
+# identifier on the flagged line. Never allowlist by secret value, and never add
+# a path-only allowlist for a whole directory.
+
+[extend]
+useDefault = true
+
+# G3: real Censgate IDs are a prefix plus 32 random hex chars, or a UUID. The
+# entropy floor lets synthetic fixtures such as ten_aaaa... through. Same rule
+# as censgate/platform .gitleaks.toml.
+[[rules]]
+id = "platform-generated-id"
+description = "Real-looking tenant, agent or user ID; use a synthetic ID (ten_example_one)"
+regex = '''\b(?:ten|agt|usr)_(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b'''
+entropy = 3.0
+keywords = ["ten_", "agt_", "usr_"]
+
+# Redact is a secrets detector: its recognizer tests and pattern examples carry
+# fake credentials on purpose. Each allowlist below is anchored to the flagged
+# line's identifier in one file.
+[[allowlists]]
+description = "recognizer unit-test inputs (generic.rs, redact-wasm)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^crates/redact-core/src/recognizers/generic\.rs$''', '''^crates/redact-wasm/src/lib\.rs$''']
+regexTarget = "line"
+regexes = ['''^\s*let (secret|text) = "''']
+
+[[allowlists]]
+description = "Bedrock short-lived key recognizer regex"
+targetRules = ["aws-amazon-bedrock-api-key-short-lived"]
+condition = "AND"
+paths = ['''^crates/redact-core/src/recognizers/pattern\.rs$''']
+regexTarget = "line"
+regexes = ['''^\s*regex: r"\\bbedrock-api-key-''']
+
+[[allowlists]]
+description = "secret coverage test builders"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^crates/redact-core/tests/secret_coverage\.rs$''']
+regexTarget = "line"
+regexes = ['''^\s*let (rsa_pem = pem_block\(|short_lived = token\("bedrock-api-key-")''']
+
+[[allowlists]]
+description = "pattern pack examples"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^patterns/pii/global_pii\.yaml$''', '''^patterns/security/credentials\.yaml$''']
+regexTarget = "line"
+regexes = ['''^\s*- ["'](access_token=|secret_key="priv_)''']
+
+[[allowlists]]
+description = "gateway docs placeholder bearer keys"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+paths = ['''^docs/gateway/tokenization\.md$''']
+regexTarget = "match"
+regexes = ['''Bearer (current|previous)-key''']

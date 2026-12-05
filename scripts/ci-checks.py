@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""CI check classification and bounded reruns (ENG-285, agent-guardrails O6).
+
+One shared copy: the canonical file lives in censgate/redact and is copied
+byte-for-byte to censgate/glovebox and censgate/cloud-infrastructure. Per-repo
+policy lives only in .github/ci-checks.json.
+
+  scripts/ci-checks.py --validate        every workflow job classified, owned
+  scripts/ci-checks.py --self-test       validator and runner fixtures
+  scripts/ci-checks.py run --name NAME [--output DIR] -- CMD...
+
+Validation: every job in .github/workflows is listed under `checks` and every
+`continue-on-error: true` step under `advisory_steps`, each with an owner.
+Blocking is the default. A downgrade (any job classified `advisory` or
+`internal`) must carry `"class": "policy"` and a reason; otherwise it fails.
+
+Run: CMD runs once; on failure it gets exactly one rerun, only if the commit,
+tracked diff and untracked files are unchanged (checked before and after it). Fail then pass is reported as flaky (warning,
+step summary, JSON report) and does not fail the step. A persistent failure,
+or a checkout that changed between attempts, fails closed.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = '.github/ci-checks.json'
+CLASSIFICATIONS = ('blocking', 'advisory', 'internal')
+
+
+class PolicyError(Exception):
+    pass
+
+
+def check(cond, message):
+    if not cond:
+        raise PolicyError(message)
+
+
+def inventory(root):
+    """Return (jobs, advisory_steps) declared under root/.github/workflows."""
+    jobs, steps = set(), set()
+    for path in sorted((root / '.github/workflows').glob('*.y*ml')):
+        parts = path.read_text().split('\njobs:\n', 1)
+        check(len(parts) == 2, f'{path.name}: no top-level jobs: block')
+        job = step = None
+        for line in parts[1].splitlines():
+            match = re.fullmatch(r'  ([\w-]+):', line)
+            if re.match(r'  \S', line) and not line.lstrip().startswith('#'):
+                check(match, f'{path.name}: unsupported job declaration: {line}')
+            if match:
+                job, step = match[1], None
+                jobs.add(f'{path.name}/{job}')
+            stripped = line.strip()
+            if line.startswith('      - '):
+                step = None
+                stripped = stripped[2:]
+            if re.match(r'      [ -] (id|name): ', line) and (step is None or stripped.startswith('id: ')):
+                step = stripped.split(': ', 1)[1].strip().strip('"\'')
+            if 'continue-on-error:' in line:
+                check(stripped == 'continue-on-error: true' and step,
+                      f'{path.name}/{job}: continue-on-error needs a literal true on a named step')
+                steps.add(f'{path.name}/{job}/{step}')
+    return jobs, steps
+
+
+def validate(policy, root=ROOT):
+    check(policy.get('version') == 1, 'ci-checks.json: version must be 1')
+    jobs, steps = inventory(root)
+    checks = policy.get('checks', {})
+    missing = sorted(jobs - set(checks))
+    stale = sorted(set(checks) - jobs)
+    check(not missing, 'unclassified job(s): ' + ', '.join(missing))
+    check(not stale, 'classified job(s) not in any workflow: ' + ', '.join(stale))
+    for name, entry in checks.items():
+        cls = entry.get('classification')
+        check(cls in CLASSIFICATIONS, f'{name}: unknown classification {cls!r}')
+        check(entry.get('owner'), f'{name}: owner required')
+        if cls != 'blocking':
+            check(entry.get('class') == 'policy',
+                  f'{name}: downgrade to {cls} needs "class": "policy" (and sensitive-tier verdicts to merge)')
+            check(entry.get('reason'), f'{name}: downgrade needs a reason')
+    advisory = policy.get('advisory_steps', {})
+    check(set(advisory) == steps, 'advisory step drift: workflows have ' + ', '.join(sorted(steps)) +
+          '; ci-checks.json has ' + ', '.join(sorted(advisory)))
+    for name, entry in advisory.items():
+        check(entry.get('classification') == 'non-blocking' and entry.get('owner'),
+              f'{name}: advisory steps are non-blocking with an owner')
+    rerun = policy.get('rerun', {})
+    check(rerun.get('max_reruns') == 1, 'rerun.max_reruns must be exactly 1')
+    return len(jobs)
+
+
+def fingerprint(cwd):
+    sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=cwd, text=True).strip()
+    digest = hashlib.sha256(subprocess.check_output(['git', 'diff', 'HEAD', '--'], cwd=cwd))
+    untracked = subprocess.check_output(['git', 'ls-files', '-z', '--others', '--exclude-standard'], cwd=cwd)
+    for rel in sorted(p for p in untracked.split(b'\0') if p):
+        digest.update(rel)
+        try:
+            digest.update((Path(cwd) / rel.decode()).read_bytes())
+        except OSError:
+            digest.update(b'unreadable')
+    return sha, digest.hexdigest()
+
+
+def run(name, command, output, cwd='.', env=None):
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    before = fingerprint(cwd)
+    attempts, errors = [], []
+    for attempt in ('first', 'rerun'):
+        if attempt == 'rerun':
+            if attempts[-1]['exit'] == 0:
+                break
+            if fingerprint(cwd) != before:
+                errors.append('checkout changed before rerun')
+                break
+        log = output / f'{attempt}.log'
+        with open(log, 'wb') as stream:
+            proc = subprocess.run(command, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        sys.stdout.write(log.read_text(errors='replace'))
+        attempts.append(dict(attempt=attempt, exit=proc.returncode, log=log.name))
+    if len(attempts) == 2 and fingerprint(cwd) != before:
+        errors.append('checkout changed during the rerun')
+    first = attempts[0]['exit']
+    last = attempts[-1]['exit']
+    if errors:
+        status = 'error'
+    elif first == 0:
+        status = 'passed'
+    elif len(attempts) == 2 and last == 0:
+        status = 'flaky'
+    else:
+        status = 'failed'
+    blocked = status in ('failed', 'error')
+    report = dict(check=name, command=command, commit=before[0],
+                  pr_head=os.environ.get('GITHUB_PR_HEAD_SHA') or None,
+                  checkout_diff_sha256=before[1], status=status, blocked=blocked,
+                  attempts=attempts, errors=errors)
+    (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    if status == 'flaky':
+        print(f'::warning::flaky: {name} failed then passed on rerun at {before[0]}')
+    for error in errors:
+        print(f'::error::{name}: {error}')
+    if status == 'failed':
+        print(f'::error::{name} failed on first run and on its one rerun at {before[0]}')
+    summary = f'### {name}: {status}\n\nCommit: `{before[0]}`\n\n'
+    summary += ''.join(f'- {a["attempt"]}: exit {a["exit"]} (`{a["log"]}`)\n' for a in attempts)
+    summary += ''.join(f'- **runner error**: {e}\n' for e in errors)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
+            stream.write(summary)
+    return int(blocked)
+
+
+def self_test():
+    failures = []
+
+    def expect(label, ok):
+        print(('ok   ' if ok else 'FAIL ') + label)
+        if not ok:
+            failures.append(label)
+
+    workflow = 'name: w\non: push\njobs:\n  build:\n    runs-on: x\n    steps:\n      - name: a\n        run: true\n'
+    advisory_wf = workflow + '      - name: optional\n        continue-on-error: true\n        run: true\n'
+    owner = {'owner': '@owner'}
+    base = {'version': 1, 'rerun': {'max_reruns': 1}, 'advisory_steps': {}}
+    cases = [
+        ('validate: classified blocking job passes', workflow,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, None),
+        ('validate: unclassified job fails', workflow, {**base, 'checks': {}}, 'unclassified'),
+        ('validate: stale entry fails', workflow,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner},
+                             'w.yml/gone': {'classification': 'blocking', **owner}}}, 'not in any workflow'),
+        ('validate: missing owner fails', workflow,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking'}}}, 'owner'),
+        ('validate: downgrade without policy class fails', workflow,
+         {**base, 'checks': {'w.yml/build': {'classification': 'advisory', 'reason': 'r', **owner}}}, 'policy'),
+        ('validate: downgrade with wrong class fails', workflow,
+         {**base, 'checks': {'w.yml/build': {'classification': 'internal', 'class': 'compatible',
+                                             'reason': 'r', **owner}}}, 'policy'),
+        ('validate: policy-class downgrade with reason passes', workflow,
+         {**base, 'checks': {'w.yml/build': {'classification': 'advisory', 'class': 'policy',
+                                             'reason': 'r', **owner}}}, None),
+        ('validate: unknown classification fails', workflow,
+         {**base, 'checks': {'w.yml/build': {'classification': 'optional', **owner}}}, 'unknown classification'),
+        ('validate: unlisted continue-on-error step fails', advisory_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'advisory step drift'),
+        ('validate: listed continue-on-error step passes', advisory_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}},
+          'advisory_steps': {'w.yml/build/optional': {'classification': 'non-blocking', **owner}}}, None),
+        ('validate: more than one rerun fails', workflow,
+         {**base, 'rerun': {'max_reruns': 2}, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}},
+         'max_reruns'),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        for label, body, policy, want in cases:
+            root = Path(tmp) / str(abs(hash(label)))
+            (root / '.github/workflows').mkdir(parents=True)
+            (root / '.github/workflows/w.yml').write_text(body)
+            try:
+                validate(policy, root)
+                expect(label, want is None)
+            except PolicyError as err:
+                expect(label + f' ({err})' if want is None else label, want is not None and want in str(err))
+
+        repo = Path(tmp) / 'repo'
+        repo.mkdir()
+        git = ['git', '-C', str(repo), '-c', 'user.email=t@example.com', '-c', 'user.name=t']
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        (repo / '.gitignore').write_text('state\nout*\n')
+        subprocess.run(git + ['add', '.gitignore'], check=True)
+        subprocess.run(git + ['commit', '-q', '-m', 'base'], check=True)
+        py = sys.executable
+        flaky = [py, '-c', 'import os,sys\nif os.path.exists("state"): sys.exit(0)\nopen("state","w").close(); sys.exit(1)']
+        mutate = [py, '-c', 'open("new.txt","w").write("x"); raise SystemExit(1)']
+        runs = [
+            ('run: pass is not rerun', [py, '-c', 'pass'], 0, 'passed', 1),
+            ('run: fail then pass is flaky and non-blocking', flaky, 0, 'flaky', 2),
+            ('run: persistent failure fails after one rerun', [py, '-c', 'raise SystemExit(3)'], 1, 'failed', 2),
+            ('run: checkout change fails closed without rerun', mutate, 1, 'error', 1),
+        ]
+        for index, (label, command, want_rc, want_status, want_attempts) in enumerate(runs):
+            out = repo / f'out{index}'
+            env = dict(os.environ)
+            env.pop('GITHUB_STEP_SUMMARY', None)
+            rc = run('fixture', command, out, cwd=repo, env=env)
+            report = json.loads((out / 'report.json').read_text())
+            expect(label, rc == want_rc and report['status'] == want_status
+                   and len(report['attempts']) == want_attempts)
+    if failures:
+        print(f'ci-checks self-test failed: {len(failures)} case(s)', file=sys.stderr)
+        return 1
+    print('ci-checks self-test OK')
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--validate', action='store_true')
+    parser.add_argument('--self-test', action='store_true')
+    sub = parser.add_subparsers(dest='cmd')
+    runner = sub.add_parser('run')
+    runner.add_argument('--name', required=True)
+    runner.add_argument('--output', type=Path)
+    runner.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    try:
+        count = validate(json.loads((ROOT / POLICY).read_text()))
+    except (PolicyError, OSError, ValueError, KeyError) as err:
+        print(f'::error::{POLICY}: {err}')
+        return 1
+    if args.validate:
+        print(f'{POLICY}: {count} jobs classified OK')
+        return 0
+    if args.cmd != 'run':
+        parser.error('use --validate, --self-test or run')
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    if not command:
+        parser.error('run needs a command after --')
+    slug = re.sub(r'[^\w.-]+', '-', args.name)
+    output = args.output or Path(os.environ.get('RUNNER_TEMP', tempfile.gettempdir())) / 'ci-checks' / slug
+    return run(args.name, command, output)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

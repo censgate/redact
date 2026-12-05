@@ -56,8 +56,13 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace --all-features
 
+      # One bounded rerun, flaky reported (docs/ci-check-policy.md).
       - name: Run tests
-        run: cargo test --workspace --all-features
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" scripts/ci-checks.py run --name "test (${{ matrix.os }}, ${{ matrix.rust }})" -- \
+            cargo test --workspace --all-features
 
       - name: Run doc tests
         run: cargo test --workspace --doc
