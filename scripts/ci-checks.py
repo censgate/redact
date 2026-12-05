@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""CI check classification and bounded reruns (ENG-285, agent-guardrails O6).
+"""CI check classification and bounded reruns.
 
-One shared copy: the canonical file lives in censgate/redact and is copied
-byte-for-byte to censgate/glovebox and censgate/cloud-infrastructure. Per-repo
-policy lives only in .github/ci-checks.json.
+Per-repo policy lives in .github/ci-checks.json.
 
-  scripts/ci-checks.py --validate        every workflow job classified, owned
-  scripts/ci-checks.py --self-test       validator and runner fixtures
+  scripts/ci-checks.py --validate [--root DIR]   every workflow job classified, owned
+  scripts/ci-checks.py --self-test               validator and runner fixtures
   scripts/ci-checks.py run --name NAME [--output DIR] -- CMD...
 
 Validation: every job in .github/workflows is listed under `checks` and every
-`continue-on-error: true` step under `advisory_steps`, each with an owner.
-Blocking is the default. A downgrade (any job classified `advisory` or
-`internal`) must carry `"class": "policy"` and a reason; otherwise it fails.
+step whose `continue-on-error` is anything other than literal `false` (true,
+strings such as `yes`/`on`/`"false"`, or expressions) is listed under
+`advisory_steps`, each with an owner. Blocking is the default. A downgrade
+(any job classified `advisory` or `internal`) must carry `"class": "policy"`
+and a reason; otherwise it fails.
 
 Run: CMD runs once; on failure it gets exactly one rerun, only if the commit,
-tracked diff and untracked files are unchanged (checked before and after it). Fail then pass is reported as flaky (warning,
-step summary, JSON report) and does not fail the step. A persistent failure,
-or a checkout that changed between attempts, fails closed.
+tracked diff and untracked files are unchanged (checked before and after it).
+Fail then pass is reported as flaky (warning annotation, step summary with
+first-attempt failure tail, and JSON report) and does not fail the step. A
+persistent failure, or a checkout that changed between attempts, fails closed.
 """
 import argparse
 import hashlib
@@ -61,16 +62,21 @@ def inventory(root):
 
     jobs, steps = set(), set()
     for path in sorted((root / '.github/workflows').glob('*.y*ml')):
-        workflow = yaml.load(path.read_text(), Loader=_workflow_loader(yaml))
+        try:
+            workflow = yaml.load(path.read_text(), Loader=_workflow_loader(yaml))
+        except yaml.YAMLError as err:
+            raise PolicyError(f'{path.name}: invalid YAML: {err}') from err
         check(isinstance(workflow, dict) and isinstance(workflow.get('jobs'), dict),
               f'{path.name}: no top-level jobs: block')
         for job, spec in workflow['jobs'].items():
             jobs.add(f'{path.name}/{job}')
             spec = spec or {}
+            # Reject any value other than literal False (true, strings like yes/on/"false", expressions).
             check(spec.get('continue-on-error', False) is False,
                   f'{path.name}/{job}: job-level continue-on-error; classify the job in ci-checks.json instead')
             for step in spec.get('steps') or []:
-                # true or an expression can let the step fail without failing the job.
+                check(isinstance(step, dict), f'{path.name}/{job}: step entry must be a mapping')
+                # Anything other than literal False (true, strings like yes/on/"false", expressions) is flagged.
                 if step.get('continue-on-error', False) is not False:
                     label = step.get('id') or step.get('name')
                     check(label, f'{path.name}/{job}: continue-on-error step needs an id or name')
@@ -79,7 +85,7 @@ def inventory(root):
 
 
 def validate(policy, root=ROOT):
-    check(policy.get('version') == 1, 'ci-checks.json: version must be 1')
+    check(type(policy.get('version')) is int and policy.get('version') == 1, 'ci-checks.json: version must be 1')
     jobs, steps = inventory(root)
     checks = policy.get('checks', {})
     missing = sorted(jobs - set(checks))
@@ -101,7 +107,8 @@ def validate(policy, root=ROOT):
         check(entry.get('classification') == 'non-blocking' and entry.get('owner') and entry.get('reason'),
               f'{name}: advisory steps are non-blocking with an owner and a reason')
     rerun = policy.get('rerun', {})
-    check(rerun.get('max_reruns') == 1, 'rerun.max_reruns must be exactly 1')
+    check(type(rerun.get('max_reruns')) is int and rerun.get('max_reruns') == 1,
+          'rerun.max_reruns must be exactly 1')
     return len(jobs)
 
 
@@ -154,14 +161,27 @@ def run(name, command, output, cwd='.', env=None):
                   attempts=attempts, errors=errors)
     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     if status == 'flaky':
-        print(f'::warning::flaky: {name} failed then passed on rerun at {before[0]}')
+        print(f'::warning title=Flaky check (passed on rerun)::{name} failed on attempt 1 (exit {first}) '
+              f'then passed on rerun at {before[0]}; inspect first.log and report.json for nondeterministic regressions')
     for error in errors:
         print(f'::error::{name}: {error}')
     if status == 'failed':
         print(f'::error::{name} failed on first run and on its one rerun at {before[0]}')
-    summary = f'### {name}: {status}\n\nCommit: `{before[0]}`\n\n'
+    summary = f'### {name}: {status}\n\nCommit: `{before[0]}`\n'
+    if report['pr_head']:
+        summary += f'PR head: `{report["pr_head"]}`\n'
+    summary += '\n'
+    if status == 'flaky':
+        summary += ('> **Warning: flaky outcome (fail then pass on rerun).** '
+                    'In a detector, a fail-then-pass can indicate a nondeterministic regression. '
+                    'Review `first.log` and `report.json` in the uploaded artifact.\n\n')
     summary += ''.join(f'- {a["attempt"]}: exit {a["exit"]} (`{a["log"]}`)\n' for a in attempts)
     summary += ''.join(f'- **runner error**: {e}\n' for e in errors)
+    if status == 'flaky':
+        first_lines = (output / 'first.log').read_text(errors='replace').splitlines()
+        if first_lines:
+            tail = '\n'.join(first_lines[-40:])
+            summary += f'\n<details><summary>First attempt log tail (last {min(len(first_lines), 40)} lines)</summary>\n\n```\n{tail}\n```\n\n</details>\n'
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
             stream.write(summary)
@@ -186,7 +206,14 @@ def self_test():
                             '        with:\n          continue-on-error: false\n'
                             '    continue-on-error: false\n')
     yaml12_wf = workflow + '  off:\n    runs-on: x\n    steps:\n      - name: Off\n        continue-on-error: true\n        run: true\n'
+    step_yes_wf = workflow + '      - name: soft\n        continue-on-error: yes\n        run: true\n'
+    step_on_wf = workflow + '      - name: soft\n        continue-on-error: on\n        run: true\n'
+    step_str_false_wf = workflow + '      - name: soft\n        continue-on-error: "false"\n        run: true\n'
+    step_expr_wf = workflow + '      - name: soft\n        continue-on-error: ${{ inputs.soft }}\n        run: true\n'
     job_level_wf = workflow.replace('    runs-on: x\n', '    runs-on: x\n    continue-on-error: true\n')
+    job_level_yes_wf = workflow.replace('    runs-on: x\n', '    runs-on: x\n    continue-on-error: yes\n')
+    job_level_on_wf = workflow.replace('    runs-on: x\n', '    runs-on: x\n    continue-on-error: on\n')
+    job_level_expr_wf = workflow.replace('    runs-on: x\n', '    runs-on: x\n    continue-on-error: ${{ inputs.soft }}\n')
     owner = {'owner': '@owner'}
     base = {'version': 1, 'rerun': {'max_reruns': 1}, 'advisory_steps': {}}
     cases = [
@@ -228,10 +255,27 @@ def self_test():
         ('validate: on/off job and step names stay strings', yaml12_wf,
          {**base, 'checks': {k: {'classification': 'blocking', **owner} for k in ('w.yml/build', 'w.yml/off')},
           'advisory_steps': {'w.yml/off/Off': {'classification': 'non-blocking', 'reason': 'r', **owner}}}, None),
+        ('validate: step continue-on-error yes is flagged', step_yes_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'advisory step drift'),
+        ('validate: step continue-on-error on is flagged', step_on_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'advisory step drift'),
+        ('validate: step continue-on-error string "false" is flagged', step_str_false_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'advisory step drift'),
+        ('validate: step continue-on-error expression is flagged', step_expr_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'advisory step drift'),
         ('validate: job-level continue-on-error fails', job_level_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'job-level'),
+        ('validate: job-level continue-on-error yes fails', job_level_yes_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'job-level'),
+        ('validate: job-level continue-on-error on fails', job_level_on_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'job-level'),
+        ('validate: job-level continue-on-error expression fails', job_level_expr_wf,
          {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'job-level'),
         ('validate: more than one rerun fails', workflow,
          {**base, 'rerun': {'max_reruns': 2}, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}},
+         'max_reruns'),
+        ('validate: boolean max_reruns fails', workflow,
+         {**base, 'rerun': {'max_reruns': True}, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}},
          'max_reruns'),
     ]
     with tempfile.TemporaryDirectory() as tmp:
@@ -253,7 +297,8 @@ def self_test():
         subprocess.run(git + ['add', '.gitignore'], check=True)
         subprocess.run(git + ['commit', '-q', '-m', 'base'], check=True)
         py = sys.executable
-        flaky = [py, '-c', 'import os,sys\nif os.path.exists("state"): sys.exit(0)\nopen("state","w").close(); sys.exit(1)']
+        flaky = [py, '-c', 'import os,sys\nif os.path.exists("state"): sys.exit(0)\n'
+                 'print("first-attempt-failure-marker"); open("state","w").close(); sys.exit(1)']
         mutate = [py, '-c', 'open("new.txt","w").write("x"); raise SystemExit(1)']
         runs = [
             ('run: pass is not rerun', [py, '-c', 'pass'], 0, 'passed', 1),
@@ -263,12 +308,23 @@ def self_test():
         ]
         for index, (label, command, want_rc, want_status, want_attempts) in enumerate(runs):
             out = repo / f'out{index}'
-            env = dict(os.environ)
-            env.pop('GITHUB_STEP_SUMMARY', None)
-            rc = run('fixture', command, out, cwd=repo, env=env)
+            summary_file = Path(tmp) / f'summary{index}.md'
+            old_summary = os.environ.get('GITHUB_STEP_SUMMARY')
+            os.environ['GITHUB_STEP_SUMMARY'] = str(summary_file)
+            try:
+                rc = run('fixture', command, out, cwd=repo, env=dict(os.environ))
+            finally:
+                if old_summary is None:
+                    os.environ.pop('GITHUB_STEP_SUMMARY', None)
+                else:
+                    os.environ['GITHUB_STEP_SUMMARY'] = old_summary
             report = json.loads((out / 'report.json').read_text())
-            expect(label, rc == want_rc and report['status'] == want_status
-                   and len(report['attempts']) == want_attempts)
+            ok = (rc == want_rc and report['status'] == want_status
+                  and len(report['attempts']) == want_attempts)
+            if want_status == 'flaky':
+                summary_text = summary_file.read_text()
+                ok = ok and 'flaky outcome' in summary_text and 'first-attempt-failure-marker' in summary_text
+            expect(label, ok)
     if failures:
         print(f'ci-checks self-test failed: {len(failures)} case(s)', file=sys.stderr)
         return 1
@@ -279,6 +335,8 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--validate', action='store_true')
+    parser.add_argument('--root', type=Path, default=ROOT,
+                        help='Repository root for --validate (default: repo containing this script)')
     parser.add_argument('--self-test', action='store_true')
     sub = parser.add_subparsers(dest='cmd')
     runner = sub.add_parser('run')
@@ -290,7 +348,8 @@ def main():
         return self_test()
     if args.validate:
         try:
-            count = validate(json.loads((ROOT / POLICY).read_text()))
+            root = args.root.resolve()
+            count = validate(json.loads((root / POLICY).read_text()), root=root)
         except (PolicyError, OSError, ValueError, KeyError) as err:
             print(f'::error::{POLICY}: {err}')
             return 1
