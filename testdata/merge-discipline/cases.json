@@ -603,5 +603,21 @@
     "fail": [
       "MD-RISK"
     ]
+  },
+  {
+    "name": "design link to an unlisted repo is rejected even if the path exists here",
+    "body": "fail-foreign-design.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-RISK"
+    ]
   }
 ]

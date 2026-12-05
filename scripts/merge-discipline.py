@@ -188,6 +188,7 @@ def check(
     reviews: list[dict],
     author: str = "",
     policy_override: dict | None = None,
+    repo_slug: str | None = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     body = strip_comments(body or "")
@@ -204,7 +205,8 @@ def check(
     policy.update(policy_override or {})
     intents_dir = policy.get("intents_dir")
     design_res = [re.compile(r) for r in policy["design_paths"]]
-    external = set(policy.get("external_design_repos", []))
+    external = {r.lower() for r in policy.get("external_design_repos", [])}
+    own = (repo_slug if repo_slug is not None else os.environ.get("GITHUB_REPOSITORY", "")).lower()
     families = set(read_policy(repo, base_sha, head_sha, FAMILIES_PATH)["families"])
 
     def merged_texts(rel: str) -> list[str]:
@@ -313,9 +315,12 @@ def check(
             target = design.group(1).strip("`<>")
             blob = GITHUB_BLOB_RE.match(target)
             remote = blob is not None and blob.group(1).lower() in external
+            foreign = blob is not None and not remote and blob.group(1).lower() != own
             if blob:
                 target = blob.group(2)
-            if not any(r.match(target) for r in design_res):
+            if foreign:
+                problems.append(f"a Design link to this repo or one of {sorted(external) or 'no external repos'}")
+            elif not any(r.match(target) for r in design_res):
                 problems.append("a Design link matching one of " + ", ".join(policy["design_paths"]))
             elif remote:
                 pass
@@ -462,6 +467,7 @@ def self_test() -> int:
                 reviews,
                 author=case.get("author", "author-app[bot]"),
                 policy_override=case.get("policy"),
+                repo_slug="example/platform",
             )
             rules = sorted({f.rule for f in findings})
             want = sorted(case.get("fail", []))
