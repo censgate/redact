@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "mode": "report",
+  "max_changed_lines": 800,
+  "change_classes": [
+    "compatible",
+    "compatible-staged",
+    "breaking",
+    "large-refactor"
+  ],
+  "brief_fields": [
+    "Scope",
+    "Tests",
+    "Forbidden",
+    "Done"
+  ],
+  "generated": [
+    "Cargo.lock"
+  ],
+  "high_risk": [
+    "crates/redact-core/src/recognizers/**",
+    "patterns/**",
+    "crates/redact-gateway/src/redact/**",
+    "crates/redact-gateway/src/vault/**",
+    "crates/redact-gateway/src/routes.rs",
+    "crates/redact-token-store/**",
+    ".github/workflows/**",
+    ".github/merge-discipline.json",
+    ".github/review-policy.json",
+    "scripts/merge-discipline.py",
+    "testdata/merge-discipline/**"
+  ],
+  "intents_dir": null,
+  "design_paths": [
+    "^docs/[^#\\s]+\\.md(#\\S+)?$"
+  ],
+  "external_design_repos": [
+    "censgate/platform"
+  ],
+  "reviewer": {
+    "apps": [
+      "censgate-reviewer[bot]",
+      "cursor[bot]"
+    ],
+    "authoring": [
+      "censgate-author[bot]",
+      "censgate-ci-author[bot]",
+      "devin-ai-integration[bot]",
+      "censgate-rosie[bot]",
+      "claude[bot]",
+      "chatgpt-codex-connector[bot]",
+      "github-actions[bot]"
+    ],
+    "marker": "censgate.review-record/v1"
+  }
+}
