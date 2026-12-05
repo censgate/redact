@@ -49,24 +49,39 @@ def inventory(root):
     for path in sorted((root / '.github/workflows').glob('*.y*ml')):
         parts = path.read_text().split('\njobs:\n', 1)
         check(len(parts) == 2, f'{path.name}: no top-level jobs: block')
-        job = step = None
+        job, step = None, {}
+
+        def close(step):
+            if step.get('advisory'):
+                label = step.get('id') or step.get('name')
+                check(label, f'{path.name}/{job}: continue-on-error step needs an id or name')
+                steps.add(f'{path.name}/{job}/{label}')
+
         for line in parts[1].splitlines():
+            if line.lstrip().startswith('#') or not line.strip():
+                continue
             match = re.fullmatch(r'  ([\w-]+):', line)
-            if re.match(r'  \S', line) and not line.lstrip().startswith('#'):
+            if re.match(r'  \S', line):
                 check(match, f'{path.name}: unsupported job declaration: {line}')
-            if match:
-                job, step = match[1], None
+                close(step)
+                job, step = match[1], {}
                 jobs.add(f'{path.name}/{job}')
-            stripped = line.strip()
+                continue
+            field = re.match(r'( +)(- )?(id|name|continue-on-error):\s*(.*?)\s*(#.*)?$', line)
             if line.startswith('      - '):
-                step = None
-                stripped = stripped[2:]
-            if re.match(r'      [ -] (id|name): ', line) and (step is None or stripped.startswith('id: ')):
-                step = stripped.split(': ', 1)[1].strip().strip('"\'')
-            if 'continue-on-error:' in line:
-                check(stripped == 'continue-on-error: true' and step,
-                      f'{path.name}/{job}: continue-on-error needs a literal true on a named step')
-                steps.add(f'{path.name}/{job}/{step}')
+                close(step)
+                step = {}
+            if not field:
+                continue
+            key, value = field[3], field[4].strip('"\'')
+            if key == 'continue-on-error':
+                check(value in ('true', 'false'), f'{path.name}/{job}: continue-on-error must be a literal true or false')
+                check(len(field[1]) + len(field[2] or '') >= 8 or value == 'false',
+                      f'{path.name}/{job}: job-level continue-on-error; classify the job in ci-checks.json instead')
+                step['advisory'] = value == 'true'
+            elif len(field[1]) + len(field[2] or '') == 8:
+                step[key] = value
+        close(step)
     return jobs, steps
 
 
@@ -90,8 +105,8 @@ def validate(policy, root=ROOT):
     check(set(advisory) == steps, 'advisory step drift: workflows have ' + ', '.join(sorted(steps)) +
           '; ci-checks.json has ' + ', '.join(sorted(advisory)))
     for name, entry in advisory.items():
-        check(entry.get('classification') == 'non-blocking' and entry.get('owner'),
-              f'{name}: advisory steps are non-blocking with an owner')
+        check(entry.get('classification') == 'non-blocking' and entry.get('owner') and entry.get('reason'),
+              f'{name}: advisory steps are non-blocking with an owner and a reason')
     rerun = policy.get('rerun', {})
     check(rerun.get('max_reruns') == 1, 'rerun.max_reruns must be exactly 1')
     return len(jobs)
@@ -170,6 +185,9 @@ def self_test():
 
     workflow = 'name: w\non: push\njobs:\n  build:\n    runs-on: x\n    steps:\n      - name: a\n        run: true\n'
     advisory_wf = workflow + '      - name: optional\n        continue-on-error: true\n        run: true\n'
+    late_name_wf = workflow + '      - continue-on-error: true\n        run: true\n        name: optional\n'
+    explicit_false_wf = workflow + '      - name: strict\n        continue-on-error: false  # stays blocking\n        run: true\n'
+    job_level_wf = workflow.replace('    runs-on: x\n', '    runs-on: x\n    continue-on-error: true\n')
     owner = {'owner': '@owner'}
     base = {'version': 1, 'rerun': {'max_reruns': 1}, 'advisory_steps': {}}
     cases = [
@@ -195,7 +213,17 @@ def self_test():
          {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'advisory step drift'),
         ('validate: listed continue-on-error step passes', advisory_wf,
          {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}},
-          'advisory_steps': {'w.yml/build/optional': {'classification': 'non-blocking', **owner}}}, None),
+          'advisory_steps': {'w.yml/build/optional': {'classification': 'non-blocking', 'reason': 'r', **owner}}}, None),
+        ('validate: name after continue-on-error is the step label', late_name_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}},
+          'advisory_steps': {'w.yml/build/optional': {'classification': 'non-blocking', 'reason': 'r', **owner}}}, None),
+        ('validate: advisory step without reason fails', advisory_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}},
+          'advisory_steps': {'w.yml/build/optional': {'classification': 'non-blocking', **owner}}}, 'reason'),
+        ('validate: explicit continue-on-error false stays blocking', explicit_false_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, None),
+        ('validate: job-level continue-on-error fails', job_level_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'job-level'),
         ('validate: more than one rerun fails', workflow,
          {**base, 'rerun': {'max_reruns': 2}, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}},
          'max_reruns'),
