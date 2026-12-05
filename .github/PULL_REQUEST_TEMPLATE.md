@@ -17,3 +17,25 @@ the CLA bot enforces the Individual CLA signature.
 ## Test plan
 
 <!-- How did you verify the change? -->
+
+## Merge discipline
+
+<!--
+Brief block. The merge-discipline check (.github/merge-discipline.json) reads
+these lines (report-only; external contributors may leave them for a
+maintainer). Keep each field on one line; list Scope paths comma-separated.
+-->
+Refs ENG-
+Intent: <!-- <intent-id> O<n>, for example agent-guardrails O5 -->
+Scope: <!-- paths or globs this PR may change, for example crates/redact-core/src/recognizers/, docs/secrets-detection.md -->
+Scope exceptions: <!-- optional, one per line: "- path why it is outside Scope" -->
+Tests: <!-- tests added or run -->
+Forbidden: <!-- what this PR must not touch or do -->
+Done: <!-- the observable result that ends this PR -->
+Change class: <!-- required over 800 changed non-generated lines or on a high-risk path: compatible | compatible-staged | breaking | large-refactor -->
+Design: <!-- required with Change class: docs/<doc>.md#<section> or a censgate/platform intent section URL -->
+
+<!--
+Every commit carries an `Agent-Model-Family: <family>` trailer with a family
+from .github/review-policy.json (human and automation included).
+-->
