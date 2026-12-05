@@ -1,0 +1,63 @@
+name: merge-discipline
+
+# Merge discipline (ENG-267): brief block, Fixes/Refs and intent outcome, scope,
+# Agent-Model-Family trailers, size and high-risk class, hold labels, unresolved
+# change requests and reviewer identity. Rules and mode (report or enforce) live
+# in .github/merge-discipline.json; scripts/merge-discipline.py matches
+# censgate/redact.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: merge-discipline-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  merge-discipline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Self-test
+        run: python3 scripts/merge-discipline.py --self-test
+
+      - name: Fetch base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "${BASE_SHA}"
+
+      - name: Reviews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews" | jq -s 'add // []' > "${RUNNER_TEMP}/reviews.json"
+
+      - name: Check PR
+        run: |
+          set -euo pipefail
+          python3 scripts/merge-discipline.py \
+            --github-event "${GITHUB_EVENT_PATH}" \
+            --reviews-file "${RUNNER_TEMP}/reviews.json" \
+            --json-out "${RUNNER_TEMP}/merge-discipline.json"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merge-discipline
+          path: ${{ runner.temp }}/merge-discipline.json
+          if-no-files-found: ignore

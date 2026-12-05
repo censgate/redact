@@ -1,0 +1,607 @@
+[
+  {
+    "name": "all rules met",
+    "body": "pass.md"
+  },
+  {
+    "name": "missing Refs",
+    "body": "fail-no-refs.md",
+    "fail": [
+      "MD-REFS"
+    ]
+  },
+  {
+    "name": "missing brief block",
+    "body": "fail-no-brief.md",
+    "fail": [
+      "MD-BRIEF"
+    ]
+  },
+  {
+    "name": "blank PR template",
+    "body": "@pr-template",
+    "fail": [
+      "MD-BRIEF",
+      "MD-OUTCOME",
+      "MD-REFS"
+    ]
+  },
+  {
+    "name": "unknown intent outcome",
+    "body": "fail-unknown-outcome.md",
+    "fail": [
+      "MD-OUTCOME"
+    ]
+  },
+  {
+    "name": "unknown intent",
+    "body": "fail-unknown-intent.md",
+    "fail": [
+      "MD-OUTCOME"
+    ]
+  },
+  {
+    "name": "file outside scope",
+    "body": "pass.md",
+    "commits": [
+      {
+        "files": {
+          "docs/notes.md": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-SCOPE"
+    ]
+  },
+  {
+    "name": "scope exception",
+    "body": "pass-scope-exception.md",
+    "commits": [
+      {
+        "files": {
+          "docs/notes.md": {
+            "lines": 1
+          },
+          "internal/app/app.go": {
+            "lines": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "missing trailer",
+    "body": "pass.md",
+    "commits": [
+      {
+        "trailer": ""
+      }
+    ],
+    "fail": [
+      "MD-TRAILER"
+    ]
+  },
+  {
+    "name": "unknown family",
+    "body": "pass.md",
+    "commits": [
+      {
+        "trailer": "Agent-Model-Family: robots"
+      }
+    ],
+    "fail": [
+      "MD-TRAILER"
+    ]
+  },
+  {
+    "name": "one of two commits lacks trailer",
+    "body": "pass.md",
+    "commits": [
+      {},
+      {
+        "trailer": ""
+      }
+    ],
+    "fail": [
+      "MD-TRAILER"
+    ]
+  },
+  {
+    "name": "trailers on every commit",
+    "body": "pass.md",
+    "commits": [
+      {
+        "trailer": "Agent-Model-Family: human"
+      },
+      {
+        "trailer": "Agent-Model-Family: automation"
+      }
+    ]
+  },
+  {
+    "name": "801 lines without class",
+    "body": "pass.md",
+    "commits": [
+      {
+        "files": {
+          "internal/app/big.go": {
+            "lines": 801
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-SIZE"
+    ]
+  },
+  {
+    "name": "800 lines is the limit",
+    "body": "pass.md",
+    "commits": [
+      {
+        "files": {
+          "internal/app/big.go": {
+            "lines": 800
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "generated lines not counted",
+    "body": "pass.md",
+    "commits": [
+      {
+        "files": {
+          "go.sum": {
+            "lines": 900
+          },
+          "internal/app/app.go": {
+            "lines": 2
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "801 lines with class and ADR",
+    "body": "pass-designed.md",
+    "commits": [
+      {
+        "files": {
+          "internal/app/big.go": {
+            "lines": 801
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "high-risk path without class",
+    "body": "pass.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-RISK"
+    ]
+  },
+  {
+    "name": "high-risk path with class and intent link",
+    "body": "pass-designed-intent-url.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "invalid change class",
+    "body": "fail-bad-class.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-RISK"
+    ]
+  },
+  {
+    "name": "design link missing file",
+    "body": "fail-missing-design.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-RISK"
+    ]
+  },
+  {
+    "name": "class without design",
+    "body": "fail-no-design.md",
+    "commits": [
+      {
+        "files": {
+          "internal/app/big.go": {
+            "lines": 900
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-SIZE"
+    ]
+  },
+  {
+    "name": "hold label",
+    "body": "pass.md",
+    "labels": [
+      "hold"
+    ],
+    "fail": [
+      "MD-HOLD"
+    ]
+  },
+  {
+    "name": "hold:stuck label",
+    "body": "pass.md",
+    "labels": [
+      "hold:stuck"
+    ],
+    "fail": [
+      "MD-HOLD"
+    ]
+  },
+  {
+    "name": "unrelated label",
+    "body": "pass.md",
+    "labels": [
+      "docs"
+    ]
+  },
+  {
+    "name": "changes requested on head",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "reviewer-bot"
+        },
+        "state": "CHANGES_REQUESTED",
+        "commit_id": "HEAD"
+      }
+    ],
+    "fail": [
+      "MD-REVIEW"
+    ]
+  },
+  {
+    "name": "changes requested on stale head",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "reviewer-bot"
+        },
+        "state": "CHANGES_REQUESTED",
+        "commit_id": "OLD"
+      }
+    ]
+  },
+  {
+    "name": "changes requested then approved",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "reviewer-bot"
+        },
+        "state": "CHANGES_REQUESTED",
+        "commit_id": "HEAD"
+      },
+      {
+        "user": {
+          "login": "reviewer-bot"
+        },
+        "state": "APPROVED",
+        "commit_id": "HEAD"
+      }
+    ]
+  },
+  {
+    "name": "empty Scope",
+    "body": "fail-empty-scope.md",
+    "fail": [
+      "MD-BRIEF"
+    ]
+  },
+  {
+    "name": "intent added on base after branching",
+    "body": "pass-intent-on-base.md",
+    "base_files": {
+      "docs/intents/later.intent.md": "# Later\n\n### O1 Later outcome\n"
+    }
+  },
+  {
+    "name": "design section missing",
+    "body": "fail-missing-design-section.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-RISK"
+    ]
+  },
+  {
+    "name": "PR cannot loosen its own size limit",
+    "body": "fail-policy-change.md",
+    "commits": [
+      {
+        "files": {
+          ".github/merge-discipline.json": {
+            "content": "{\"version\": 1, \"max_changed_lines\": 100000, \"change_classes\": [\"compatible\"], \"brief_fields\": [], \"generated\": [], \"high_risk\": []}\n"
+          },
+          "internal/app/big.go": {
+            "lines": 900
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-RISK",
+      "MD-SIZE"
+    ]
+  },
+  {
+    "name": "design section added on base, footnoted heading",
+    "body": "pass-design-on-base-footnote.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "base_files": {
+      "docs/intents/notes.intent.md": "# Notes\n\n### O3 Evidence[^src]\n\n[^src]: synthetic\n"
+    }
+  },
+  {
+    "name": "intent deleted by the PR",
+    "body": "pass.md",
+    "commits": [
+      {
+        "files": {
+          "docs/intents/example.intent.md": {
+            "delete": true
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-OUTCOME",
+      "MD-SCOPE"
+    ]
+  },
+  {
+    "name": "Fixes instead of Refs",
+    "body": "pass-external-design.md",
+    "policy": {
+      "intents_dir": null
+    }
+  },
+  {
+    "name": "reviewer app approves",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "reviewer-app[bot]"
+        },
+        "state": "APPROVED",
+        "commit_id": "HEAD",
+        "body": "<!-- censgate-review --> ok"
+      }
+    ]
+  },
+  {
+    "name": "reviewer app requests changes on head",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "reviewer-app[bot]"
+        },
+        "state": "CHANGES_REQUESTED",
+        "commit_id": "HEAD"
+      }
+    ],
+    "fail": [
+      "MD-REVIEW"
+    ]
+  },
+  {
+    "name": "author approves its own PR",
+    "body": "pass.md",
+    "author": "someone",
+    "reviews": [
+      {
+        "user": {
+          "login": "someone"
+        },
+        "state": "APPROVED",
+        "commit_id": "HEAD"
+      }
+    ],
+    "fail": [
+      "MD-REVIEWER"
+    ]
+  },
+  {
+    "name": "authoring identity approves",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "coder-app[bot]"
+        },
+        "state": "APPROVED",
+        "commit_id": "HEAD"
+      }
+    ],
+    "fail": [
+      "MD-REVIEWER"
+    ]
+  },
+  {
+    "name": "authoring identity login is case-insensitive",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "Coder-App[bot]"
+        },
+        "state": "APPROVED",
+        "commit_id": "old"
+      }
+    ],
+    "fail": [
+      "MD-REVIEWER"
+    ]
+  },
+  {
+    "name": "authoring identity requests changes on head",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "author-app[bot]"
+        },
+        "state": "CHANGES_REQUESTED",
+        "commit_id": "HEAD"
+      }
+    ],
+    "fail": [
+      "MD-REVIEW",
+      "MD-REVIEWER"
+    ]
+  },
+  {
+    "name": "authoring identity comment is allowed",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "coder-app[bot]"
+        },
+        "state": "COMMENTED",
+        "commit_id": "HEAD",
+        "body": "addressed in abc123"
+      }
+    ]
+  },
+  {
+    "name": "reviewer marker from a non-reviewer account",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "maintainer"
+        },
+        "state": "COMMENTED",
+        "commit_id": "HEAD",
+        "body": "<!-- censgate-review --> verdict ACCEPT"
+      }
+    ],
+    "fail": [
+      "MD-REVIEWER"
+    ]
+  },
+  {
+    "name": "maintainer approval is allowed",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "maintainer"
+        },
+        "state": "APPROVED",
+        "commit_id": "HEAD"
+      }
+    ]
+  },
+  {
+    "name": "intent outside the repo is form-checked",
+    "body": "pass-external-design.md",
+    "policy": {
+      "intents_dir": null
+    },
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "intent outside the repo still needs an Intent line",
+    "body": "fail-no-intent.md",
+    "policy": {
+      "intents_dir": null
+    },
+    "fail": [
+      "MD-OUTCOME"
+    ]
+  },
+  {
+    "name": "design link to an unlisted repo must exist here",
+    "body": "fail-unlisted-design-repo.md",
+    "commits": [
+      {
+        "files": {
+          "deploy/app.yaml": {
+            "lines": 1
+          }
+        }
+      }
+    ],
+    "fail": [
+      "MD-RISK"
+    ]
+  }
+]

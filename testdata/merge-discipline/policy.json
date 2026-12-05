@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "mode": "enforce",
+  "max_changed_lines": 800,
+  "change_classes": ["compatible", "compatible-staged", "breaking", "large-refactor"],
+  "brief_fields": ["Scope", "Tests", "Forbidden", "Done"],
+  "generated": ["go.sum", "**/*.pb.go"],
+  "high_risk": ["deploy/**", ".github/merge-discipline.json"],
+  "intents_dir": "docs/intents",
+  "design_paths": [
+    "^docs/architecture/adr-[^#\\s]+\\.md$",
+    "^docs/intents/[a-z0-9-]+\\.intent\\.md#\\S+$"
+  ],
+  "external_design_repos": ["example/intents-home"],
+  "reviewer": {
+    "apps": ["reviewer-app[bot]"],
+    "authoring": ["author-app[bot]", "coder-app[bot]"],
+    "marker": "<!-- censgate-review -->"
+  }
+}

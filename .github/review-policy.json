@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "families": [
+    "openai",
+    "anthropic",
+    "google",
+    "xai",
+    "cognition",
+    "moonshot",
+    "human",
+    "automation"
+  ]
+}
