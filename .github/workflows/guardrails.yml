@@ -84,16 +84,8 @@ jobs:
           python3 -m pip install --disable-pip-version-check --no-deps --require-hashes \
             --target "${RUNNER_TEMP}/pyyaml" -r "${req}"
 
-      - name: Self-test (validator and bounded-rerun fixtures)
-        env:
-          PYTHONPATH: ${{ runner.temp }}/pyyaml
-        run: python3 scripts/ci-checks.py --self-test
-
-      - name: Validate .github/ci-checks.json (head script)
-        env:
-          PYTHONPATH: ${{ runner.temp }}/pyyaml
-        run: python3 scripts/ci-checks.py --validate
-
+      # Before any PR-controlled code runs in this job, so the PR cannot tamper
+      # with the runner, PyYAML or the base script.
       - name: Validate .github/ci-checks.json (base script on pull_request)
         if: github.event_name == 'pull_request'
         env:
@@ -108,3 +100,13 @@ jobs:
           else
             echo "::notice::base commit ${BASE_SHA} does not yet contain scripts/ci-checks.py; skipping base-script cross-check"
           fi
+
+      - name: Self-test (validator and bounded-rerun fixtures)
+        env:
+          PYTHONPATH: ${{ runner.temp }}/pyyaml
+        run: python3 scripts/ci-checks.py --self-test
+
+      - name: Validate .github/ci-checks.json (head script)
+        env:
+          PYTHONPATH: ${{ runner.temp }}/pyyaml
+        run: python3 scripts/ci-checks.py --validate
