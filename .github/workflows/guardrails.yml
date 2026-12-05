@@ -63,6 +63,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml==6.0.2
+
       - name: Self-test (validator and bounded-rerun fixtures)
         run: python3 scripts/ci-checks.py --self-test
 

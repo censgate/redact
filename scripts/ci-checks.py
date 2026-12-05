@@ -45,43 +45,24 @@ def check(cond, message):
 
 def inventory(root):
     """Return (jobs, advisory_steps) declared under root/.github/workflows."""
+    import yaml  # validation only; `run` stays stdlib so it works on every runner
+
     jobs, steps = set(), set()
     for path in sorted((root / '.github/workflows').glob('*.y*ml')):
-        parts = path.read_text().split('\njobs:\n', 1)
-        check(len(parts) == 2, f'{path.name}: no top-level jobs: block')
-        job, step = None, {}
-
-        def close(step):
-            if step.get('advisory'):
-                label = step.get('id') or step.get('name')
-                check(label, f'{path.name}/{job}: continue-on-error step needs an id or name')
-                steps.add(f'{path.name}/{job}/{label}')
-
-        for line in parts[1].splitlines():
-            if line.lstrip().startswith('#') or not line.strip():
-                continue
-            match = re.fullmatch(r'  ([\w-]+):', line)
-            if re.match(r'  \S', line):
-                check(match, f'{path.name}: unsupported job declaration: {line}')
-                close(step)
-                job, step = match[1], {}
-                jobs.add(f'{path.name}/{job}')
-                continue
-            field = re.match(r'( +)(- )?(id|name|continue-on-error):\s*(.*?)\s*(#.*)?$', line)
-            if line.startswith('      - '):
-                close(step)
-                step = {}
-            if not field:
-                continue
-            key, value = field[3], field[4].strip('"\'')
-            if key == 'continue-on-error':
-                check(value in ('true', 'false'), f'{path.name}/{job}: continue-on-error must be a literal true or false')
-                check(len(field[1]) + len(field[2] or '') >= 8 or value == 'false',
-                      f'{path.name}/{job}: job-level continue-on-error; classify the job in ci-checks.json instead')
-                step['advisory'] = value == 'true'
-            elif len(field[1]) + len(field[2] or '') == 8:
-                step[key] = value
-        close(step)
+        workflow = yaml.safe_load(path.read_text())
+        check(isinstance(workflow, dict) and isinstance(workflow.get('jobs'), dict),
+              f'{path.name}: no top-level jobs: block')
+        for job, spec in workflow['jobs'].items():
+            jobs.add(f'{path.name}/{job}')
+            spec = spec or {}
+            check(spec.get('continue-on-error', False) is False,
+                  f'{path.name}/{job}: job-level continue-on-error; classify the job in ci-checks.json instead')
+            for step in spec.get('steps') or []:
+                # true or an expression can let the step fail without failing the job.
+                if step.get('continue-on-error', False) is not False:
+                    label = step.get('id') or step.get('name')
+                    check(label, f'{path.name}/{job}: continue-on-error step needs an id or name')
+                    steps.add(f'{path.name}/{job}/{label}')
     return jobs, steps
 
 
@@ -187,6 +168,11 @@ def self_test():
     advisory_wf = workflow + '      - name: optional\n        continue-on-error: true\n        run: true\n'
     late_name_wf = workflow + '      - continue-on-error: true\n        run: true\n        name: optional\n'
     explicit_false_wf = workflow + '      - name: strict\n        continue-on-error: false  # stays blocking\n        run: true\n'
+    tricky_wf = workflow + ('      -\n        name: soft\n        "continue-on-error": true\n        run: true\n'
+                            '      - {name: "inline # soft", continue-on-error: true, run: true}\n'
+                            '      - name: strict\n        run: true\n'
+                            '        with:\n          continue-on-error: false\n'
+                            '    continue-on-error: false\n')
     job_level_wf = workflow.replace('    runs-on: x\n', '    runs-on: x\n    continue-on-error: true\n')
     owner = {'owner': '@owner'}
     base = {'version': 1, 'rerun': {'max_reruns': 1}, 'advisory_steps': {}}
@@ -222,6 +208,10 @@ def self_test():
           'advisory_steps': {'w.yml/build/optional': {'classification': 'non-blocking', **owner}}}, 'reason'),
         ('validate: explicit continue-on-error false stays blocking', explicit_false_wf,
          {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, None),
+        ('validate: quoted, inline and bare-dash advisory steps are found', tricky_wf,
+         {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}},
+          'advisory_steps': {k: {'classification': 'non-blocking', 'reason': 'r', **owner}
+                             for k in ('w.yml/build/soft', 'w.yml/build/inline # soft')}}, None),
         ('validate: job-level continue-on-error fails', job_level_wf,
          {**base, 'checks': {'w.yml/build': {'classification': 'blocking', **owner}}}, 'job-level'),
         ('validate: more than one rerun fails', workflow,
@@ -282,12 +272,12 @@ def main():
     args = parser.parse_args()
     if args.self_test:
         return self_test()
-    try:
-        count = validate(json.loads((ROOT / POLICY).read_text()))
-    except (PolicyError, OSError, ValueError, KeyError) as err:
-        print(f'::error::{POLICY}: {err}')
-        return 1
     if args.validate:
+        try:
+            count = validate(json.loads((ROOT / POLICY).read_text()))
+        except (PolicyError, OSError, ValueError, KeyError) as err:
+            print(f'::error::{POLICY}: {err}')
+            return 1
         print(f'{POLICY}: {count} jobs classified OK')
         return 0
     if args.cmd != 'run':
