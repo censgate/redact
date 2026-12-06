@@ -22,9 +22,11 @@
 #   run ends as `startup_failure` with no jobs, so no check lands on the head.
 #   The fix is a repository or organization Actions policy that allows
 #   pull_request_target for this workflow file, not a workflow edit.
-# - Concurrency is one group per pull request with cancel-in-progress, so the
-#   newest event wins and a stale run cannot overwrite a newer verdict. A
-#   cancelled run therefore must not publish a verdict (see the report step).
+# - Concurrency is one group per pull request with cancel-in-progress, so a
+#   newer event cancels an older run. A cancelled run must not publish a
+#   verdict (see the report step); the run that cancelled it posts one. That
+#   cancelling run has to complete for a verdict to exist, so a head with no
+#   check is re-triggered by commenting (below).
 # - To post the check on a head whose run was blocked or cancelled, comment on
 #   the pull request. The issue_comment run resolves the current head and
 #   posts the check there. workflow_dispatch needs actions:write, which the
