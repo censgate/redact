@@ -7,6 +7,7 @@
 - [WebAssembly](wasm.md) — Pattern engine for browsers and Workers
 - [NER](ner.md) — Optional ONNX named-entity recognition
 - [Gateway getting started](gateway/getting-started.md) — Local redaction, Ollama, OpenAI SDK
+- [Field-preserving batches](redaction-batching.md) — Optional `texts` on `/v1/redact`, admission, and RED metrics
 - [Gateway](gateway/) — Configuration, policy, tokenization, auth, telemetry, audit, streaming, deployment
 - [Benchmarks](benchmarks/) — oha vs Presidio (p50 **32×** on the 2026-04-18 payload)
 - [Project structure](project-structure.md)
