@@ -12,6 +12,12 @@ name: weekday-merge-guard
 # window. A failed entry is dropped from the queue and has to be re-queued
 # after 17:00 America/Chicago.
 #
+# Limit: the clock is read when this job runs, not at the instant of the merge.
+# If other required checks on the queue entry finish later, the merge can land
+# after 08:00 although this job passed at 07:59. Treat the window start as
+# soft by the longest required check duration, and keep local merge tooling
+# refusing the same window as a second layer.
+#
 # On pull_request the job only reports (it always passes), so the required
 # check name exists on every head and the check is satisfied there.
 #

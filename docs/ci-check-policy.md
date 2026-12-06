@@ -49,7 +49,9 @@ On `merge_group` it fails inside the window; on `pull_request` it only
 reports. A pull request status check cannot enforce the window on its own: it
 runs when the pull request is opened or updated and goes stale while the pull
 request waits, whereas a `merge_group` run starts when the merge queue
-processes the entry, immediately before the merge.
+processes the entry, shortly before the merge. The clock is read when the
+job runs, so a queue entry whose other required checks finish after 08:00 can
+still merge just inside the window.
 
 The job is a merge gate only when a merge queue is enabled on the main ruleset
 and the job is a required status check there. A merge queue also needs every
