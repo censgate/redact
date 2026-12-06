@@ -47,3 +47,7 @@ build/
 
 # Agent task tracking (not AGENTS.md which is project documentation)
 docs/agent/
+
+# Python
+__pycache__/
+*.py[cod]
