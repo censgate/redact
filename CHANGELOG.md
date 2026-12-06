@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Publish workflows run `cargo-semver-checks` against the latest crates.io
+  release before uploading library crates.
+- Wire-schema golden tests for redact-api (`/api/v1/analyze`,
+  `/api/v1/anonymize`, `/health`) and gateway (`/v1/redact`, `/v1/restore`).
+  Regenerate with `REDACT_UPDATE_GOLDENS=1`.
+
 ## [0.13.1] - 2026-11-29
 
 ### Fixed
