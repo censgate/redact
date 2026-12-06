@@ -24,8 +24,9 @@ the CLA bot enforces the Individual CLA signature.
 Brief block. The merge-discipline check (.github/merge-discipline.json) reads
 these lines (report-only; external contributors may leave them for a
 maintainer). Keep each field on one line; list Scope paths comma-separated.
+Do not put private tracker ids or agent tool banners in the title, body or
+commit messages; this repository is public.
 -->
-Refs ENG-
 Intent: <!-- <intent-id> O<n>, for example agent-guardrails O5 -->
 Scope: <!-- paths or globs this PR may change, for example crates/redact-core/src/recognizers/, docs/secrets-detection.md -->
 Scope exceptions: <!-- optional, one per line: "- path why it is outside Scope" -->

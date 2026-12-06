@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Merge discipline gate (agent-guardrails O5.a, ENG-267).
+"""Merge discipline gate (agent-guardrails O5.a).
 
 One check for every PR, whoever wrote it:
 
   MD-BRIEF    the PR body carries the brief block (Scope, Tests, Forbidden, Done)
-  MD-REFS     the PR body has `Fixes ENG-<n>` or `Refs ENG-<n>`
   MD-OUTCOME  `Intent: <intent-id> O<n>` names an intent outcome (checked against
               intents_dir when the repo keeps its intents; form only otherwise)
   MD-SCOPE    every changed file is inside `Scope:` or `Scope exceptions:`
@@ -23,6 +22,8 @@ Policy lives in .github/merge-discipline.json and is read from the base. With
 "mode": "report" findings are warnings and the check passes. This file is kept
 identical in every censgate repo that runs it; repo differences belong in the
 policy file. The public copy is censgate/redact scripts/merge-discipline.py.
+This public repository does not require a private tracker-id line in the PR
+body or commit messages; those ids must not appear in public history.
 
     scripts/merge-discipline.py --github-event "$GITHUB_EVENT_PATH" --reviews-file reviews.json
     scripts/merge-discipline.py --base <ref> --head <ref> --body-file pr.md [--label hold] [--reviews-file f]
@@ -59,7 +60,6 @@ POLICY_KEYS = {
 REVIEW_STATES = {"APPROVED", "CHANGES_REQUESTED"}
 TRAILER_KEY = "Agent-Model-Family"
 
-REFS_RE = re.compile(r"(?m)^[ \t]*(?:Refs|Fixes):?[ \t]+(?:ENG|OPS)-\d+\b")
 INTENT_LINE_RE = re.compile(r"(?mi)^[ \t]*Intent:[ \t]*(.+?)[ \t]*$")
 OUTCOME_REF_RE = re.compile(r"([a-z0-9]+(?:-[a-z0-9]+)*)(?:\.intent\.md)?\s*[#/ ]\s*(O\d+)(?:\.[a-z])?\b")
 CLASS_RE = re.compile(r"(?mi)^[ \t]*Change class:[ \t]*(\S+)[ \t]*$")
@@ -197,7 +197,7 @@ def check(
         base_sha = git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
         mb = git(repo, "merge-base", base_sha, head_sha).strip()
     except subprocess.CalledProcessError as exc:
-        return [Finding("MD-REFS", f"comparison ref missing or unrelated: {exc.stderr.strip()}")]
+        return [Finding("MD-COMPARE", f"comparison ref missing or unrelated: {exc.stderr.strip()}")]
 
     # Policy comes from the base so a PR cannot loosen the rules it is checked
     # against; the head copy is used only when the base predates the file.
@@ -252,7 +252,7 @@ def check(
                 Finding("MD-REVIEWER", f"{login} posted a '{marker}' review but is not a reviewer App")
             )
 
-    # Brief block and references.
+    # Brief block.
     for name in policy["brief_fields"]:
         m = field_re(name).search(body)
         if name == "Scope":
@@ -261,8 +261,6 @@ def check(
             has_value = bool(m and (re.sub(r"[\s,;.\-]", "", m.group(1)) or list_field(body, name)))
         if not has_value:
             findings.append(Finding("MD-BRIEF", f"PR body is missing the brief field '{name}:'"))
-    if not REFS_RE.search(body):
-        findings.append(Finding("MD-REFS", "PR body needs a 'Fixes ENG-<n>' or 'Refs ENG-<n>' line"))
     intent_lines = INTENT_LINE_RE.findall(body)
     outcome_refs = [m for line in intent_lines for m in OUTCOME_REF_RE.findall(line)]
     if not outcome_refs:
