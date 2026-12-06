@@ -16,6 +16,20 @@
 # This workflow must not check out pull-request HEAD or run PR-controlled
 # code. pull_request_target is required by the action.
 #
+# Operations notes:
+# - GitHub applies a default Actions event policy to public repositories that
+#   blocks pull_request_target unless an applicable policy allows it. A blocked
+#   run ends as `startup_failure` with no jobs, so no check lands on the head.
+#   The fix is a repository or organization Actions policy that allows
+#   pull_request_target for this workflow file, not a workflow edit.
+# - Concurrency is one group per pull request with cancel-in-progress, so the
+#   newest event wins and a stale run cannot overwrite a newer verdict. A
+#   cancelled run therefore must not publish a verdict (see the report step).
+# - To post the check on a head whose run was blocked or cancelled, comment on
+#   the pull request. The issue_comment run resolves the current head and
+#   posts the check there. workflow_dispatch needs actions:write, which the
+#   Censgate GitHub Apps do not have.
+#
 # After this workflow is on main, require the "CLA Assistant" check on
 # the main ruleset. Do not protect cla-signatures in a way that blocks
 # GITHUB_TOKEN. Do not change the ruleset in this change.
@@ -242,7 +256,7 @@ jobs:
             }
 
       - name: Report CLA Assistant check on PR head
-        if: always() && steps.resolve.outcome == 'success' && steps.resolve.outputs.head_sha != ''
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.resolve.outputs.head_sha != '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           CLA_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
