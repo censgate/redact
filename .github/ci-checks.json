@@ -176,6 +176,10 @@
     "token-store.yml/contract": {
       "classification": "blocking",
       "owner": "@censgate/maintainers"
+    },
+    "token-store.yml/migration-safety": {
+      "classification": "blocking",
+      "owner": "@censgate/maintainers"
     }
   },
   "advisory_steps": {

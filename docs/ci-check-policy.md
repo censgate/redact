@@ -59,10 +59,57 @@ To fix a failure, edit the title or body, or amend the commit message and
 force-push. The check is only a merge gate once it is added to the main
 ruleset's required status checks.
 
+## Token-store migration safety
+
+`token-store.yml/migration-safety` is a blocking job. It does not apply SQL.
+It refuses schema changes that would collide with live `main` or take unsafe
+locks on the hash-partitioned token-store tables.
+
+On every run:
+
+1. Both checkers self-test (`check-migrations-immutable.sh --self-test` and
+   `check-migration-safety.py --self-test`). A broken checker fails closed.
+2. `scripts/token-store/check-migrations-immutable.sh` treats
+   `crates/redact-token-store/src/schema.sql` as a frozen v1 baseline. Editing,
+   renaming, deleting, or changing the mode of the baseline or of any already
+   merged file under `crates/redact-token-store/migrations/` fails. New files
+   must be named `NNNNNN_snake_case.sql`.
+3. Numbering is judged against the **live base tip**, not the merge-base. On
+   `pull_request` the job refetches `github.base_ref`. A new number must be
+   unused on that tip and sort after its newest file; two new files may not
+   share a number. Rerunning an already-green PR fails once a competing number
+   lands on the base.
+4. `scripts/token-store/check-migration-safety.py` lints only newly added
+   migrations (MIG001–MIG007): non-zero `SET LOCAL lock_timeout` and
+   `statement_timeout` first; indexes on existing tables prebuilt
+   `CONCURRENTLY` by a `prebuilt-by` script (partitioned parents need
+   per-partition `<index>_<partition>` builds; the parent `CREATE INDEX`
+   attaches them); no `CONCURRENTLY` inside the migration transaction;
+   `SET NOT NULL` only after an earlier validated `CHECK … NOT VALID`;
+   `NOT NULL` columns need a constant default; volatile defaults are rejected.
+
+Failure modes:
+
+- No new migrations and an untouched baseline: pass (today's tree).
+- Edit of `src/schema.sql` or of a merged migration: fail, add a new file.
+- Number already on live main, not after main's newest file, or duplicated in
+  the PR: fail, take the next unused number.
+- New SQL that violates MIG001–MIG007: fail with that rule on the file/line.
+- Self-test fixture drift or a missing fail fixture for a rule: fail, even if
+  the PR adds no migrations.
+- On `push` to `main`, if `github.event.before` is missing the job falls back
+  to `HEAD~1` and only sees the last commit.
+
+The contract job (`test-local.py`) still applies the baseline, then each
+numbered file with `psql --single-transaction`, against real Postgres. That is
+apply-order coverage, not a substitute for the numbering or lock lint.
+
 Local checks:
 
 ```bash
 python3 scripts/ci-checks.py --validate
 python3 scripts/ci-checks.py --self-test
 bash scripts/check-gitleaks.sh --self-test
+bash scripts/token-store/check-migrations-immutable.sh --self-test
+python3 scripts/token-store/check-migration-safety.py --self-test
 ```
