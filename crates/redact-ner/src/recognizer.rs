@@ -633,7 +633,7 @@ impl NerRecognizer {
         };
         let (shape, logits_data) = outputs["logits"].try_extract_tensor::<f32>()?;
         let shape_dims: &[i64] = shape.as_ref();
-        if shape_dims.len() != 3 || shape_dims[0] as usize != batch {
+        if shape_dims.len() != 3 || usize::try_from(shape_dims[0]).ok() != Some(batch) {
             return Err(anyhow!("Unexpected logits shape: {:?}", shape_dims));
         }
         let seq_len_out = shape_dims[1] as usize;

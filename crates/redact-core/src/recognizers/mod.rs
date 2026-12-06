@@ -34,6 +34,10 @@ pub trait Recognizer: Send + Sync + Debug {
     /// The default calls [`analyze`](Recognizer::analyze) once per text.
     /// A recognizer may pack model forwards internally. It must not concatenate
     /// texts, and the outer vector must stay aligned with `texts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if analysis of any text fails.
     fn analyze_batch(&self, texts: &[&str], language: &str) -> Result<Vec<Vec<RecognizerResult>>> {
         let mut out = Vec::with_capacity(texts.len());
         for text in texts {

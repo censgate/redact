@@ -124,6 +124,10 @@ impl AnalyzerEngine {
     }
 
     /// Analyze each text independently. Overlap resolution stays per text.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any recognizer fails on a text.
     pub fn analyze_batch(
         &self,
         texts: &[&str],

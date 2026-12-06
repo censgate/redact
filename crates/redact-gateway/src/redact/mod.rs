@@ -289,6 +289,11 @@ impl<'a> RedactionContext<'a> {
     ///
     /// Recognizers may pack model forwards inside this call. Texts are not
     /// concatenated, and the result stays aligned with `texts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RedactError::Detection`] if the engine fails or a recognizer
+    /// panics.
     pub fn detect_many(&self, texts: &[&str]) -> Result<Vec<Vec<RecognizerResult>>, RedactError> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -320,6 +325,12 @@ impl<'a> RedactionContext<'a> {
     }
 
     /// Apply an already computed detection. Minting stays in call order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RedactError::TokenizationUnavailable`] when policy requires
+    /// tokens but no token map is configured, and [`RedactError::Token`] when
+    /// minting a token fails.
     pub fn apply_detected(
         &mut self,
         text: &str,

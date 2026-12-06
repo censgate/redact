@@ -116,6 +116,12 @@ impl BatchGate {
     /// `deadline` is the caller's remaining budget. Queue time consumes it.
     /// The configured queue wait cannot extend it. Dropping the returned
     /// future releases the waiter slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AdmitFail::Overload`] when the queue is full or the configured
+    /// wait elapsed, [`AdmitFail::Deadline`] when the caller deadline elapsed
+    /// first, and [`AdmitFail::Closed`] if the semaphore is closed.
     pub async fn acquire(&self, deadline: TokioInstant) -> Result<OwnedSemaphorePermit, AdmitFail> {
         if let Ok(permit) = self.permits.clone().try_acquire_owned() {
             return Ok(permit);

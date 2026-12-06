@@ -81,6 +81,11 @@ impl RecognizerRegistry {
     }
 
     /// Analyze each text with the same recognizer order and overlap rules as [`analyze`](Self::analyze).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a recognizer fails, or if a recognizer returns a
+    /// result vector that is not aligned with `texts`.
     pub fn analyze_batch(
         &self,
         texts: &[&str],

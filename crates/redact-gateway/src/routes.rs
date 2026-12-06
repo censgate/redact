@@ -2486,7 +2486,7 @@ async fn compliance_status(State(state): State<AppState>) -> impl IntoResponse {
             "max_texts": MAX_BATCH_TEXTS,
             "max_text_bytes": MAX_BATCH_TEXT_BYTES,
             "max_total_bytes": MAX_BATCH_TOTAL_BYTES,
-            "timeout_ms": BATCH_TIMEOUT.as_millis() as u64,
+            "timeout_ms": u64::try_from(BATCH_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
         },
     }))
 }

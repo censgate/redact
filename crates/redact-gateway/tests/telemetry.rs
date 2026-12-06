@@ -127,12 +127,8 @@ fn metric_instruments_match_spec_names_units_and_kinds() {
     assert_eq!(requests.unit, "{request}");
     assert_eq!(requests.kind, CapturedMetricKind::Counter);
     assert_eq!(
-        requests
-            .points
-            .iter()
-            .map(|point| point.value as u64)
-            .sum::<u64>(),
-        2
+        requests.points.iter().map(|point| point.value).sum::<f64>(),
+        2.0
     );
 
     let errors = by_name
