@@ -1,0 +1,94 @@
+name: public-pr-hygiene
+
+# Public PR hygiene: this repository is public, so the title, body and commit
+# messages of every pull request become public history (squash merges reuse
+# them). Fail when any of them carries a private tracker id (ENG-<n>) or an
+# agent tool banner. Rules and rationale: docs/ci-check-policy.md.
+#
+# Reads the current pull request title and body and the commit messages from
+# the API. Never checks out or runs pull request code, and untrusted text
+# is only ever read from files, never interpolated into a shell command.
+# merge_group also scans the queued head commit message. That is a partial
+# check of what will land (a group can hold several pull requests); the pull
+# request runs remain the main gate.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: public-pr-hygiene-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-pr-hygiene:
+    name: Public PR hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scan title, body and commit messages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          id_re='(^|[^A-Za-z0-9])ENG-[0-9]+([^A-Za-z0-9]|$)'
+          banner_re='devin-bot-banner|app\.devin\.ai|cursor\.com/(agents|background-agent)|Generated with \[?Claude Code'
+
+          dir="$(mktemp -d "${RUNNER_TEMP}/hygiene.XXXXXX")"
+          if [ "${EVENT_NAME}" = "merge_group" ]; then
+            jq -r '.merge_group.head_commit.message // ""' "${GITHUB_EVENT_PATH}" > "${dir}/merge-group-commit"
+          else
+            # Read the current pull request, not the event payload: runs for
+            # an older edit can finish after a newer one and must not pass on
+            # stale text.
+            gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" > "${dir}.pr.json"
+            jq -r '.title // ""' "${dir}.pr.json" > "${dir}/title"
+            # Dependabot bodies are copied dependency changelogs, not our text.
+            if [ "${PR_AUTHOR}" != "dependabot[bot]" ]; then
+              jq -r '.body // ""' "${dir}.pr.json" > "${dir}/body"
+              # The commits endpoint lists at most 250 commits; fail closed
+              # rather than leave later commit messages unscanned.
+              if [ "$(jq -r '.commits' "${dir}.pr.json")" -gt 250 ]; then
+                echo "::error title=Public PR hygiene::more than 250 commits; squash or split the pull request so every commit message can be scanned"
+                exit 1
+              fi
+              gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits" \
+                --jq '.[] | [.sha, (.commit.message | @base64)] | @tsv' |
+                while IFS=$'\t' read -r sha msg; do
+                  printf '%s' "${msg}" | base64 -d > "${dir}/commit-${sha:0:12}"
+                done
+            fi
+          fi
+
+          # Report source, line and rule only; never the matched text. grep -a
+          # forces text mode so NUL bytes cannot hide a match; exit status 2
+          # (a scanner error) fails the check instead of reading as "no match".
+          scan() {
+            local rule="$1" re="$2" f="$3" out rc=0
+            out="$(grep -naE -e "${re}" "${f}")" || rc=$?
+            if [ "${rc}" -gt 1 ]; then
+              echo "::error title=Public PR hygiene::scanner error on $(basename "${f}")"
+              fail=1
+            fi
+            while IFS=: read -r line _; do
+              [ -n "${line}" ] || continue
+              echo "::error title=Public PR hygiene::$(basename "${f}") line ${line}: ${rule}"
+              fail=1
+            done <<< "${out}"
+          }
+          fail=0
+          for f in "${dir}"/*; do
+            scan "private tracker id (rule id)" "${id_re}" "${f}"
+            scan "agent tool banner (rule banner)" "${banner_re}" "${f}"
+          done
+          if [ "${fail}" -ne 0 ]; then
+            echo "Remove the flagged text from the pull request title, body or commit messages (amend and force-push for commits)." >&2
+            exit 1
+          fi
+          echo "Public PR hygiene: no private tracker ids or tool banners found."
