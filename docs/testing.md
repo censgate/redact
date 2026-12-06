@@ -52,3 +52,40 @@ path allowlist: `data/public-hygiene-allowlist.txt`.
 ```bash
 node scripts/check-public-hygiene.mjs
 ```
+
+## Wire goldens and API compatibility
+
+Wire goldens pin the HTTP contract of the redact-api endpoints and the
+gateway `/v1/redact` and `/v1/restore` endpoints. Each test drives the real
+router with representative requests (minimal bodies, common optional fields,
+and JSON error cases) and infers a JSON Schema subset (`type`, `properties`,
+`required`, `items`, `additionalProperties` for entity-keyed maps) from the
+request and response bodies. A renamed, removed or retyped field, or a new
+required field among those samples, fails the test until the golden is
+regenerated and the diff is reviewed.
+
+`required` is the intersection of keys present in every recorded sample, not
+the serde-required set. Optional fields appear only when a sample included
+them. Goldens live in `testdata/wire/` with sorted object keys and a
+`version` field so other repositories can pin a copy. Comparison is on
+parsed JSON, so CRLF checkouts pass.
+
+```bash
+cargo test -p redact-api --test wire_golden
+cargo test -p redact-gateway --test wire_golden
+# after an intended contract change:
+REDACT_UPDATE_GOLDENS=1 cargo test -p redact-api -p redact-gateway --test wire_golden
+```
+
+Before publishing, both release workflows (`release.yml` and
+`publish-crates.yml`) run `scripts/semver-check.sh`, which runs
+`cargo semver-checks check-release` for the published library crates against
+their latest crates.io release. A breaking public API change fails the
+release unless the version bump allows it. Binary-only and unpublished crates
+are skipped. The script runs from the tree being published. Run it locally
+after installing `cargo-semver-checks`:
+
+```bash
+scripts/semver-check.sh                  # every library crate
+scripts/semver-check.sh redact-gateway   # one crate
+```
