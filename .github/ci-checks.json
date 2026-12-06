@@ -172,6 +172,10 @@
     "token-store.yml/contract": {
       "classification": "blocking",
       "owner": "@censgate/maintainers"
+    },
+    "weekday-merge-guard.yml/weekday-merge-guard": {
+      "classification": "blocking",
+      "owner": "@censgate/maintainers"
     }
   },
   "advisory_steps": {

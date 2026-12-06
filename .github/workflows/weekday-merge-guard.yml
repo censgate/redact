@@ -1,0 +1,60 @@
+name: weekday-merge-guard
+
+# Redact work is not done during weekday office hours (Mon-Fri 08:00-17:00
+# America/Chicago). Rationale: this repository is public.
+#
+# A pull request status check cannot enforce this: it is computed once, when
+# the pull request is opened or updated, and goes stale while the pull request
+# waits, so a green check from Sunday still allows a Monday 09:00 merge.
+# Only a check evaluated at merge time can. With a merge queue enabled, a
+# `merge_group` run starts when the queue processes the entry, immediately
+# before the merge, so this job reads the clock then and fails inside the
+# window. A failed entry is dropped from the queue and has to be re-queued
+# after 17:00 America/Chicago.
+#
+# On pull_request the job only reports (it always passes), so the required
+# check name exists on every head and the check is satisfied there.
+#
+# This job takes effect as a merge gate only when (1) a merge queue is enabled
+# on the main ruleset and (2) "Weekday merge guard" is a required status check
+# there. Neither is changed by the workflow. Until then it is inert on
+# merge_group because the event never fires. Never checks out pull request
+# code.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekday-merge-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  weekday-merge-guard:
+    name: Weekday merge guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check America/Chicago office hours
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          tz="America/Chicago"
+          dow="$(TZ="${tz}" date +%u)"      # 1 = Monday ... 7 = Sunday
+          hour="$((10#$(TZ="${tz}" date +%H)))"
+          now="$(TZ="${tz}" date '+%a %Y-%m-%d %H:%M %Z')"
+          in_window=false
+          if [ "${dow}" -le 5 ] && [ "${hour}" -ge 8 ] && [ "${hour}" -lt 17 ]; then
+            in_window=true
+          fi
+          echo "America/Chicago now: ${now}; weekday office hours (Mon-Fri 08:00-17:00): ${in_window}"
+          if [ "${in_window}" = "true" ]; then
+            if [ "${EVENT_NAME}" = "merge_group" ]; then
+              echo "::error title=Weekday merge guard::Merges are blocked Mon-Fri 08:00-17:00 America/Chicago. Re-queue after 17:00 (it is ${now})."
+              exit 1
+            fi
+            echo "::notice title=Weekday merge guard::Report only on pull requests. A merge queue run now would be blocked (it is ${now})."
+          fi

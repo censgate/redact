@@ -41,6 +41,22 @@ Test steps run through `scripts/ci-checks.py run --name NAME -- CMD`:
   when executing untrusted PR code); workflow and policy edits are protected by
   `CODEOWNERS` and branch protection.
 
+## Weekday merge guard
+
+Redact work is not done Monday to Friday 08:00-17:00 America/Chicago. The
+`weekday-merge-guard / Weekday merge guard` job reads the clock in that zone.
+On `merge_group` it fails inside the window; on `pull_request` it only
+reports. A pull request status check cannot enforce the window on its own: it
+runs when the pull request is opened or updated and goes stale while the pull
+request waits, whereas a `merge_group` run starts when the merge queue
+processes the entry, immediately before the merge.
+
+The job is a merge gate only when a merge queue is enabled on the main ruleset
+and the job is a required status check there. A merge queue also needs every
+other required check to run on `merge_group`; no workflow here does yet, so
+enable the queue only after adding that trigger. Local merge tooling should
+refuse the same window as a second layer.
+
 Local checks:
 
 ```bash
