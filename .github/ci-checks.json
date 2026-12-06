@@ -129,6 +129,10 @@
       "classification": "blocking",
       "owner": "@censgate/maintainers"
     },
+    "public-pr-hygiene.yml/public-pr-hygiene": {
+      "classification": "blocking",
+      "owner": "@censgate/maintainers"
+    },
     "publish-crates.yml/publish": {
       "classification": "blocking",
       "owner": "@censgate/maintainers"

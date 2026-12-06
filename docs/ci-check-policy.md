@@ -41,6 +41,24 @@ Test steps run through `scripts/ci-checks.py run --name NAME -- CMD`:
   when executing untrusted PR code); workflow and policy edits are protected by
   `CODEOWNERS` and branch protection.
 
+## Public PR hygiene
+
+This repository is public: pull request titles, bodies and commit messages
+become public history, and squash merges reuse them. The
+`public-pr-hygiene / Public PR hygiene` check fails when any of the title, the
+body or a commit message contains a private tracker id (`ENG-` followed by
+digits) or an agent tool banner (`devin-bot-banner`, `app.devin.ai` links,
+Cursor agent links, "Generated with Claude Code"). It reads the current title and
+body and the commit messages from the API only, never checks out pull request code, and reports the
+source and line, not the matched text. Dependabot pull request bodies and
+commit messages are copied dependency changelogs and are not scanned (the
+title is). It fails closed above 250 commits (the API listing limit). On `merge_group` it
+scans the queued head commit message, a partial check of what will land.
+
+To fix a failure, edit the title or body, or amend the commit message and
+force-push. The check is only a merge gate once it is added to the main
+ruleset's required status checks.
+
 Local checks:
 
 ```bash
