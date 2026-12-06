@@ -105,6 +105,10 @@
       "classification": "blocking",
       "owner": "@censgate/maintainers"
     },
+    "nightly.yml/fuzz": {
+      "classification": "blocking",
+      "owner": "@censgate/maintainers"
+    },
     "nightly.yml/links": {
       "classification": "blocking",
       "owner": "@censgate/maintainers"

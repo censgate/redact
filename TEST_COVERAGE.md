@@ -198,8 +198,7 @@ test:
 2. **API Tests**: Expand redact-api integration tests
 3. **NER Model CI**: Set up CI caching for test models
 4. **Code Coverage**: Add tarpaulin for coverage metrics
-5. **Fuzz Testing**: Add cargo-fuzz for security testing
-6. **Property Testing**: Add proptest for generative testing
+5. **Property Testing**: Add proptest for generative testing
 
 ## Notes
 
