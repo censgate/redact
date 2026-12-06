@@ -17,6 +17,7 @@ use axum::http::StatusCode;
 use redact_core::recognizers::Recognizer;
 use redact_core::{AnalyzerEngine, EntityType, RecognizerResult};
 use redact_gateway::config::{ResolvedConfig, TraceLevel, VaultBackend};
+use redact_gateway::routes::{MAX_BATCH_TEXTS, MAX_BATCH_TEXT_BYTES, MAX_BATCH_TOTAL_BYTES};
 use redact_gateway::telemetry::semconv;
 use redact_gateway::telemetry::testing::{
     init_test, test_settings, CapturedMetric, MetricRecorder,
@@ -289,6 +290,179 @@ async fn invalid_batch_body_does_not_echo_its_contents() {
         !response.body.contains("super-secret-leaf"),
         "{}",
         response.body
+    );
+}
+
+#[tokio::test]
+async fn batch_shape_limits_fail_closed_without_detection() {
+    let probe = Probe::new(Duration::ZERO);
+    let running = open(batch_config(1, 0, 0), Some(engine_with(Arc::clone(&probe)))).await;
+
+    let empty = post_json(running.router.clone(), "/v1/redact", json!({"texts": []})).await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+    assert_eq!(empty.json()["error"]["type"], "invalid_request_error");
+
+    let omitted = post_json(
+        running.router.clone(),
+        "/v1/redact",
+        json!({"profile": "default"}),
+    )
+    .await;
+    assert_eq!(omitted.status, StatusCode::BAD_REQUEST);
+    assert_eq!(omitted.json()["error"]["type"], "invalid_request_error");
+
+    let too_many = vec!["a".to_string(); MAX_BATCH_TEXTS + 1];
+    let many = post_json(
+        running.router.clone(),
+        "/v1/redact",
+        json!({"texts": too_many}),
+    )
+    .await;
+    assert_eq!(many.status, StatusCode::BAD_REQUEST, "{}", many.body);
+    assert_eq!(many.json()["error"]["type"], "invalid_request_error");
+
+    let too_long = "x".repeat(MAX_BATCH_TEXT_BYTES + 1);
+    let long = post_json(
+        running.router.clone(),
+        "/v1/redact",
+        json!({"texts": [too_long]}),
+    )
+    .await;
+    assert_eq!(long.status, StatusCode::BAD_REQUEST, "{}", long.body);
+    assert_eq!(long.json()["error"]["type"], "invalid_request_error");
+
+    let over_total = vec!["x".repeat(MAX_BATCH_TEXT_BYTES); 17];
+    assert!(over_total.iter().map(|s| s.len()).sum::<usize>() > MAX_BATCH_TOTAL_BYTES);
+    let total = post_json(
+        running.router.clone(),
+        "/v1/redact",
+        json!({"texts": over_total}),
+    )
+    .await;
+    assert_eq!(total.status, StatusCode::BAD_REQUEST, "{}", total.body);
+    assert_eq!(total.json()["error"]["type"], "invalid_request_error");
+
+    assert!(
+        probe.sizes().is_empty(),
+        "shape rejects must not detect: {:?}",
+        probe.sizes()
+    );
+    let metrics = collect(&running);
+    assert_eq!(
+        point_value(&metrics, semconv::REDACT_GATEWAY_REDACT_REQUESTS, "error"),
+        5.0
+    );
+    assert_eq!(
+        point_value(&metrics, semconv::REDACT_GATEWAY_REDACT_ERRORS, "error"),
+        5.0
+    );
+    assert_eq!(
+        point_value(
+            &metrics,
+            semconv::REDACT_GATEWAY_REDACT_REQUESTS,
+            "overload"
+        ),
+        0.0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scalar_text_does_not_take_a_batch_permit() {
+    let probe = Probe::new(Duration::from_millis(250));
+    let running = open(batch_config(1, 0, 0), Some(engine_with(Arc::clone(&probe)))).await;
+    let holder = tokio::spawn({
+        let router = running.router.clone();
+        async move {
+            post_json(
+                router,
+                "/v1/redact",
+                json!({"texts": ["holder@example.com"], "session_id": "holder"}),
+            )
+            .await
+        }
+    });
+    let entered = Arc::clone(&probe.entered);
+    let wait_started = Instant::now();
+    while !entered.load(Ordering::Acquire) {
+        if wait_started.elapsed() > Duration::from_secs(2) {
+            panic!("holder never started detection");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let rejected = post_json(
+        running.router.clone(),
+        "/v1/redact",
+        json!({"texts": ["queued@example.com"], "session_id": "queued"}),
+    )
+    .await;
+    assert_eq!(rejected.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(rejected.json()["error"]["type"], "overload");
+
+    let scalar = post_json(
+        running.router.clone(),
+        "/v1/redact",
+        json!({"text": "scalar@example.com", "session_id": "scalar"}),
+    )
+    .await;
+    assert_eq!(scalar.status, StatusCode::OK, "{}", scalar.body);
+
+    let holder = holder.await.expect("holder");
+    assert_eq!(holder.status, StatusCode::OK, "{}", holder.body);
+    let metrics = collect(&running);
+    assert_eq!(
+        point_value(
+            &metrics,
+            semconv::REDACT_GATEWAY_REDACT_REQUESTS,
+            "completed"
+        ),
+        2.0
+    );
+    assert_eq!(
+        point_value(
+            &metrics,
+            semconv::REDACT_GATEWAY_REDACT_REQUESTS,
+            "overload"
+        ),
+        1.0
+    );
+}
+
+#[tokio::test]
+async fn invalid_redact_timeout_is_rejected_before_admission() {
+    let probe = Probe::new(Duration::ZERO);
+    let running = open(
+        batch_config(1, 5_000, 1),
+        Some(engine_with(Arc::clone(&probe))),
+    )
+    .await;
+    let response = post_json_with_headers(
+        running.router.clone(),
+        "/v1/redact",
+        json!({"texts": ["ada@example.com"], "session_id": "t"}),
+        &[("x-censgate-redact-timeout-ms", "0")], // pragma: allowlist secret
+    )
+    .await;
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.body
+    );
+    assert_eq!(response.json()["error"]["type"], "invalid_request_error");
+    assert!(probe.sizes().is_empty(), "invalid timeout must not detect");
+    let metrics = collect(&running);
+    assert_eq!(
+        point_value(&metrics, semconv::REDACT_GATEWAY_REDACT_REQUESTS, "error"),
+        1.0
+    );
+    assert_eq!(
+        point_value(
+            &metrics,
+            semconv::REDACT_GATEWAY_REDACT_REQUESTS,
+            "overload"
+        ),
+        0.0
     );
 }
 

@@ -1924,9 +1924,17 @@ async fn redact_texts_admitted(
 
         let minted = session.take_new_mappings();
         if let Some(indexed) = state.tokens.indexed() {
-            let replacements = indexed
+            let started = Instant::now();
+            let committed = indexed
                 .commit(&auth.tenant, &token_map_session, &minted)
-                .await?;
+                .await;
+            crate::vault::indexed::record_operation(
+                state.telemetry.metrics(),
+                "intern",
+                started,
+                &committed,
+            );
+            let replacements = committed?;
             let texts = texts
                 .iter()
                 .map(|text| crate::redact::token::restore_text(text, &replacements).0)
