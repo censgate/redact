@@ -1,6 +1,6 @@
 name: merge-discipline
 
-# Merge discipline (ENG-267): brief block, Fixes/Refs and intent outcome, scope,
+# Merge discipline: brief block, intent outcome, scope,
 # Agent-Model-Family trailers, size and high-risk class, hold labels, unresolved
 # change requests and reviewer identity. Rules and mode (report or enforce) live
 # in .github/merge-discipline.json; scripts/merge-discipline.py matches

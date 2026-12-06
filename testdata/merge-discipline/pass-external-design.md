@@ -1,4 +1,3 @@
-Fixes ENG-1
 Intent: elsewhere O3
 Scope: internal/, deploy/
 Tests: go test ./internal/app

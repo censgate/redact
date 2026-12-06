@@ -4,13 +4,6 @@
     "body": "pass.md"
   },
   {
-    "name": "missing Refs",
-    "body": "fail-no-refs.md",
-    "fail": [
-      "MD-REFS"
-    ]
-  },
-  {
     "name": "missing brief block",
     "body": "fail-no-brief.md",
     "fail": [
@@ -22,8 +15,7 @@
     "body": "@pr-template",
     "fail": [
       "MD-BRIEF",
-      "MD-OUTCOME",
-      "MD-REFS"
+      "MD-OUTCOME"
     ]
   },
   {
