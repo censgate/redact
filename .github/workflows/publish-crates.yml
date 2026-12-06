@@ -68,8 +68,21 @@ jobs:
         with:
           tool: cargo-semver-checks@0.52.0
 
+      # The gate script comes from the workflow's own commit, so a dispatch
+      # against an older ref (from before the gate existed) is still checked.
+      - name: Check out release gate script
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-gate
+          persist-credentials: false
+          sparse-checkout: scripts/semver-check.sh
+          sparse-checkout-cone-mode: false
+
       - name: Check public API compatibility (cargo-semver-checks)
-        run: scripts/semver-check.sh ${{ steps.resolve.outputs.packages }}
+        run: |
+          bash .release-gate/scripts/semver-check.sh ${{ steps.resolve.outputs.packages }}
+          rm -rf .release-gate
 
       - name: Authenticate with crates.io (trusted publishing)
         id: crates-auth
