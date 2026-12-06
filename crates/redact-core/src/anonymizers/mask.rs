@@ -23,7 +23,7 @@ impl MaskAnonymizer {
         let end_chars = config.mask_end_chars;
         let mask_char = config.mask_char;
 
-        if start_chars + end_chars >= len {
+        if start_chars.saturating_add(end_chars) >= len {
             // Show entire text if reveal chars exceed length
             return text.to_string();
         }
@@ -183,5 +183,27 @@ mod tests {
 
         assert!(result.text.contains("****@*******.**"));
         assert!(result.text.contains("***-**-****"));
+    }
+
+    #[test]
+    fn test_mask_reveal_counts_that_overflow_show_the_value() {
+        let anonymizer = MaskAnonymizer::new();
+        let text = "Email: john@example.com";
+        let entities = vec![RecognizerResult::new(
+            EntityType::EmailAddress,
+            7,
+            23,
+            0.9,
+            "test",
+        )];
+        let config = AnonymizerConfig {
+            mask_start_chars: usize::MAX,
+            mask_end_chars: 1,
+            ..Default::default()
+        };
+
+        let result = anonymizer.anonymize(text, entities, &config).unwrap();
+
+        assert_eq!(result.text, text);
     }
 }
