@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Mask anonymizer: `mask_start_chars + mask_end_chars` no longer overflows.
+  Reveal counts whose sum exceeds `usize::MAX` (for example a redact-api
+  request with `mask_start_chars: 18446744073709551615`) hung release builds;
+  they now show the value unmasked, as any count at or above its length does.
+
+### Added
+
+- cargo-fuzz targets for the analyzer and anonymizers (`fuzz/`), run for a
+  fixed time per target by the nightly workflow. See `docs/testing.md#fuzzing`.
+
 ## [0.13.1] - 2026-11-29
 
 ### Fixed

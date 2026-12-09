@@ -1,6 +1,7 @@
 # Nightly maintenance on main: Ubuntu slice of the CI test matrix, cargo audit,
-# MSRV, and the beta toolchain. Link and public-hygiene jobs are included
-# because they are cheap and catch drift that only shows up over time.
+# MSRV, the beta toolchain, and fixed-time cargo-fuzz runs. Link and
+# public-hygiene jobs are included because they are cheap and catch drift that
+# only shows up over time.
 
 name: Nightly
 
@@ -86,6 +87,57 @@ jobs:
 
       - name: Build with MSRV
         run: cargo build --workspace --all-features
+
+  # Fixed-time cargo-fuzz run per target (docs/testing.md#fuzzing). A crash,
+  # timeout or OOM fails the job and uploads the reproducing input.
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [analyze, anonymize, anonymize_spans]
+    env:
+      FUZZ_TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          cache-on-failure: true
+          key: nightly-fuzz-${{ matrix.target }}
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      # Shared dependencies resolve to the workspace lockfile's versions.
+      - name: Seed the fuzz lockfile from the workspace
+        run: cp Cargo.lock fuzz/Cargo.lock
+
+      - name: Fuzz for 10 minutes
+        working-directory: fuzz
+        run: |
+          mkdir -p "corpus/${FUZZ_TARGET}"
+          cargo fuzz run "${FUZZ_TARGET}" "corpus/${FUZZ_TARGET}" seeds -- \
+            -max_total_time=600 -timeout=10 -rss_limit_mb=2048
+
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 30
 
   links:
     name: Markdown links

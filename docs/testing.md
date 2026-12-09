@@ -52,3 +52,33 @@ path allowlist: `data/public-hygiene-allowlist.txt`.
 ```bash
 node scripts/check-public-hygiene.mjs
 ```
+
+## Fuzzing
+
+`fuzz/` holds [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets for
+the `redact-core` entry points that take untrusted input:
+
+| Target | Entry point | Checks |
+|--------|-------------|--------|
+| `analyze` | `AnalyzerEngine::analyze` | no panic; every span is inside the text on char boundaries |
+| `anonymize` | `AnalyzerEngine::analyze_and_anonymize` | no panic or hang under every strategy and arbitrary mask, hash and encrypt config |
+| `anonymize_spans` | `AnonymizerRegistry::anonymize` | no panic with unsorted, overlapping, empty or nested caller spans |
+
+The nightly workflow (`.github/workflows/nightly.yml`, job `fuzz`) runs each
+target for 10 minutes. A crash, a 10-second timeout or an RSS over 2 GiB fails
+the job and uploads the reproducing input as the `fuzz-artifacts-<target>`
+artifact. `fuzz/` is its own Cargo workspace because it needs a nightly
+toolchain and libFuzzer, so workspace builds and tests never compile it. It
+has no committed lockfile: CI copies the workspace `Cargo.lock` into `fuzz/`
+first, so shared dependencies match the workspace versions. Seed inputs in
+`fuzz/seeds/` are synthetic.
+
+```bash
+rustup toolchain install nightly
+cargo install cargo-fuzz --locked
+cp Cargo.lock fuzz/Cargo.lock
+cd fuzz
+cargo +nightly fuzz run analyze corpus/analyze seeds -- -max_total_time=60
+# Reproduce a crash from a downloaded artifact
+cargo +nightly fuzz run anonymize path/to/crash-<hash>
+```

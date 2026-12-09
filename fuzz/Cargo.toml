@@ -1,0 +1,40 @@
+# cargo-fuzz targets for redact-core. Not a workspace member: the targets need
+# a nightly toolchain and libFuzzer. See docs/testing.md#fuzzing.
+[package]
+name = "redact-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+redact-core = { path = "../crates/redact-core" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "analyze"
+path = "fuzz_targets/analyze.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anonymize"
+path = "fuzz_targets/anonymize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anonymize_spans"
+path = "fuzz_targets/anonymize_spans.rs"
+test = false
+doc = false
+bench = false
