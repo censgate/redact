@@ -112,4 +112,31 @@ python3 scripts/ci-checks.py --self-test
 bash scripts/check-gitleaks.sh --self-test
 bash scripts/token-store/check-migrations-immutable.sh --self-test
 python3 scripts/token-store/check-migration-safety.py --self-test
+python3 scripts/merge-discipline.py --self-test
+```
+
+## Merge discipline
+
+`merge-discipline.yml/merge-discipline` is a blocking job. Rules and mode live
+in `.github/merge-discipline.json`. With `"mode": "report"`, findings are
+warnings and the check still passes.
+
+**MD-REVIEWER** (report-only today) flags:
+
+- An `APPROVED` or `CHANGES_REQUESTED` review from the PR author
+- An `APPROVED` or `CHANGES_REQUESTED` review from an authoring identity
+  (`reviewer.authoring`)
+- An `APPROVED` or `CHANGES_REQUESTED` review from a login ending in `[bot]`
+  that is not listed in `reviewer.apps`, with or without the reviewer marker
+- Any review whose body carries the reviewer marker unless the login is in
+  `reviewer.apps`
+
+Logins in `reviewer.apps` still count. Human (non-`[bot]`) reviews from
+accounts on neither list are allowed, including maintainers. The rule does
+not flag every review that is not a reviewer App.
+
+Self-test (48 cases in `testdata/merge-discipline/cases.json`):
+
+```bash
+python3 scripts/merge-discipline.py --self-test
 ```
