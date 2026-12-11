@@ -555,6 +555,35 @@
     ]
   },
   {
+    "name": "unlisted bot approval without marker",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "other-bot[bot]"
+        },
+        "state": "APPROVED",
+        "commit_id": "HEAD"
+      }
+    ],
+    "fail": [
+      "MD-REVIEWER"
+    ]
+  },
+  {
+    "name": "human approval without marker is allowed",
+    "body": "pass.md",
+    "reviews": [
+      {
+        "user": {
+          "login": "alice"
+        },
+        "state": "APPROVED",
+        "commit_id": "HEAD"
+      }
+    ]
+  },
+  {
     "name": "intent outside the repo is form-checked",
     "body": "pass-external-design.md",
     "policy": {
