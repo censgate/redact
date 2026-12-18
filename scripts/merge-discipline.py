@@ -14,9 +14,11 @@ One check for every PR, whoever wrote it:
   MD-RISK     a high-risk path needs a change class and a design link
   MD-HOLD     any `hold*` label blocks
   MD-REVIEW   an unresolved REQUEST_CHANGES on the head SHA blocks
-  MD-REVIEWER approvals and change requests come from a reviewer App, never from
-              the PR author or an authoring identity; a review that carries the
-              reviewer marker must be posted by a reviewer App
+  MD-REVIEWER approvals and change requests from the PR author, an authoring
+              identity, or a [bot] login not listed in reviewer.apps are findings;
+              a review that carries the reviewer marker must be posted by a
+              reviewer App. Human (non-[bot]) reviews from accounts on neither
+              list are allowed
 
 Policy lives in .github/merge-discipline.json and is read from the base. With
 "mode": "report" findings are warnings and the check passes. This file is kept
@@ -246,6 +248,13 @@ def check(
         elif state in REVIEW_STATES and login in authoring:
             findings.append(
                 Finding("MD-REVIEWER", f"{login} is an authoring identity; review must come from a reviewer App")
+            )
+        elif state in REVIEW_STATES and login.endswith("[bot]"):
+            findings.append(
+                Finding(
+                    "MD-REVIEWER",
+                    f"{login} is not a reviewer App; [bot] approvals and change requests must come from reviewer.apps",
+                )
             )
         elif marker and marker in (review.get("body") or ""):
             findings.append(
