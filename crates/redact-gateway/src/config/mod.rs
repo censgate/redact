@@ -606,6 +606,12 @@ pub struct LedgerSettings {
     pub ca_file: Option<PathBuf>,
 }
 
+pub(crate) struct LedgerAddress {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) tls: bool,
+}
+
 impl LedgerSettings {
     fn mesh_service(host: &str) -> bool {
         let Some(names) = host.strip_suffix(".svc.cluster.local") else {
@@ -624,16 +630,16 @@ impl LedgerSettings {
         })
     }
 
-    pub(crate) fn address(&self) -> Result<async_nats::ServerAddr, ConfigError> {
+    pub(crate) fn address(&self) -> Result<LedgerAddress, ConfigError> {
         let invalid = || {
             ConfigError::Invalid("ledger requires tenant tokens, a workload nkey_file and tls:// or mesh_mtls with nats://; only loopback permits unauthenticated development".into())
         };
-        let addr = self
-            .url
-            .parse::<async_nats::ServerAddr>()
-            .map_err(|_| invalid())?;
-        let local = addr
-            .host()
+        let addr = reqwest::Url::parse(&self.url).map_err(|_| invalid())?;
+        let host = addr
+            .host_str()
+            .ok_or_else(invalid)?
+            .trim_matches(['[', ']']);
+        let local = host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
         let tls = self.url.starts_with("tls://");
@@ -649,11 +655,12 @@ impl LedgerSettings {
                             || matches!(byte, b'_' | b'-')
                     })
             })
-            || addr.host().is_empty()
-            || addr.port() == 0
-            || (self.mesh_mtls && !Self::mesh_service(addr.host()))
-            || addr.username().is_some()
+            || host.is_empty()
+            || addr.port() == Some(0)
+            || (self.mesh_mtls && !Self::mesh_service(host))
+            || !addr.username().is_empty()
             || addr.password().is_some()
+            || self.url.chars().any(char::is_whitespace)
             || self.url.contains(['?', '#', '@', '\\'])
             || self
                 .url
@@ -669,7 +676,11 @@ impl LedgerSettings {
         {
             return Err(invalid());
         }
-        Ok(addr)
+        Ok(LedgerAddress {
+            host: host.to_owned(),
+            port: addr.port().unwrap_or(4222),
+            tls,
+        })
     }
 }
 

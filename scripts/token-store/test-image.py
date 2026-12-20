@@ -18,6 +18,7 @@ POOL = 'edoburu/pgbouncer@sha256:4a8371e79d6627e74f553d0aaa8e4c5ace20e30034fb296
 NATS = 'nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523'
 BOX = 'natsio/nats-box@sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f'
 SUBJECT = 'ledger.default.redact.request.processed'
+BROKER = 'broker.example.svc.cluster.local'
 
 
 def docker(*args, data=None, check=True):
@@ -42,13 +43,13 @@ def certificates(work):
                 '-subj', f'/CN={name}', '-addext', 'basicConstraints=critical,CA:TRUE',
                 '-keyout', f'{name}.key', '-out', f'{name}.crt')
     openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=pool',
-            '-addext', 'subjectAltName=DNS:pool,DNS:db', '-keyout', 'server.key', '-out', 'server.csr')
+            '-addext', f'subjectAltName=DNS:pool,DNS:db,DNS:{BROKER}', '-keyout', 'server.key', '-out', 'server.csr')
     openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key',
             '-days', '1', '-copy_extensions', 'copy', '-out', 'server.crt')
     (work / 'server.key').chmod(0o644)
 
 
-def exercise(work, network, containers, image, commitment):
+def exercise(work, network, containers, image, commitment, native_tls):
     def start(alias, *args):
         cid = docker('run', '-d', '--network', network, '--network-alias', alias, *args).stdout.strip()
         containers.append(cid)
@@ -101,21 +102,29 @@ server_tls_ca_file = /run/redact/ca.crt
         INSERT INTO configuration VALUES (true, '{commitment}', 'primary');""")
     start('pool', '--network-alias', 'mismatch', *tls, '-v', mount('users'), '-v', mount('ca.crt'),
           '-v', mount('pool.ini'), '--entrypoint', 'pgbouncer', POOL, '/run/redact/pool.ini')
-    box = start('client', '--entrypoint', 'sleep', BOX, 'infinity')
+    box = start('client', '-v', mount('ca.crt'), '--entrypoint', 'sleep', BOX, 'infinity')
     seed, public = docker('exec', box, 'nk', '-gen', 'user', '-pubout').stdout.split()
     (work / 'user.seed').write_text(seed)
-    (work / 'broker.conf').write_text(json.dumps({'jetstream': {'store_dir': '/tmp/js'},
+    broker = {'jetstream': {'store_dir': '/tmp/js'},
         'authorization': {'users': [{'user': 'setup', 'password': 'fixture'},
             {'nkey': public, 'permissions': {'publish': [SUBJECT],
-                                            'subscribe': ['_INBOX.producer.redact.>']}}]}}))
-    start('broker.example.svc.cluster.local', '-v', mount('broker.conf'), NATS, '-c', '/run/redact/broker.conf')
-    cli = ['exec', box, 'nats', '-s', 'nats://broker.example.svc.cluster.local:4222',
+                                            'subscribe': ['_INBOX.producer.redact.>']}}]}}
+    config = ROOT / 'deploy/kubernetes/postgres/gateway.yaml'
+    client_tls = []
+    if native_tls:
+        broker['tls'] = {'cert_file': '/run/redact/server.crt', 'key_file': '/run/redact/server.key'}
+        client_tls = ['--tlsca', '/run/redact/ca.crt']
+        document = config.read_text().replace('nats://', 'tls://').replace('mesh_mtls: true', 'ca_file: /run/redact/ca.crt')
+        config = work / 'gateway-tls.yaml'
+        config.write_text(document)
+    (work / 'broker.conf').write_text(json.dumps(broker))
+    start(BROKER, *(tls if native_tls else []), '-v', mount('broker.conf'), NATS, '-c', '/run/redact/broker.conf')
+    cli = ['exec', box, 'nats', '-s', f'nats://{BROKER}:4222', *client_tls,
            '--user', 'setup', '--password', 'fixture', 'stream']
     eventually(lambda: docker(*cli, 'ls', check=False).returncode == 0, 'JetStream')
     docker(*cli, 'add', 'TEST', '--subjects', SUBJECT, '--storage', 'memory', '--defaults')
 
     keys = [secrets.token_hex(24) for _ in range(2)]
-    config = ROOT / 'deploy/kubernetes/postgres/gateway.yaml'
     gateway = ['-v', f'{config}:/etc/redact/gateway.yaml:ro', '-v', mount('user.seed'),
                '-v', mount('ca.crt'), '-v', mount('untrusted.crt'), '--env-file', str(work / 'env'),
                image, '--config', '/etc/redact/gateway.yaml']
@@ -144,12 +153,12 @@ OTEL_METRICS_EXPORTER=none
         return (status.get('token_map') == {'backend': 'postgres_sharded', 'ready': True}
                 and status.get('audit') == 'ledger')
 
-    def acknowledged(count):
+    def audit_count(outcome, count):
         def received():
             metrics = get('metrics')
-            return re.search(r'^redact_gateway_audit_records_acknowledged\w*(?:\{.*\})? '
+            return re.search(r'^redact_gateway_audit_records_' + outcome + r'\w*(?:\{.*\})? '
                              + str(count) + r'(?:\.0+)?$', metrics, re.M)
-        eventually(received, f'{count} JetStream acknowledgements')
+        eventually(received, f'{count} JetStream records {outcome}')
 
     def request(path, body, owner=0, rotate=False, method='POST', expected=200):
         headers = f'Authorization: Bearer {keys[owner]}\nContent-Type: application/json\n'
@@ -160,6 +169,18 @@ OTEL_METRICS_EXPORTER=none
                           'http://gateway:8080/v1/' + path, data=headers).stdout
         assert int(response[-3:]) == expected, f'{path}: unexpected status {response[-3:]}'
         return json.loads(response[:-3])
+
+    if native_tls:
+        config.write_text(document.replace('/run/redact/ca.crt', '/run/redact/untrusted.crt'))
+        rejected = start('gateway', *gateway)
+        eventually(ready, 'gateway with untrusted broker CA')
+        request('redact', {'profile': 'strict', 'text': 'synthetic@example.com'})
+        audit_count('dropped', 1)
+        assert json.loads(docker(*cli, 'info', 'TEST', '--json').stdout)['state']['messages'] == 0
+        docker('rm', '-f', rejected)
+        containers.remove(rejected)
+        config.write_text(document)
+        print('JetStream: untrusted broker CA rejected', flush=True)
 
     peer = start('gateway', *gateway)
     eventually(ready, 'gateway readiness')
@@ -173,7 +194,7 @@ OTEL_METRICS_EXPORTER=none
     assert request('credentials/predecessors', {}, 1, True)['predecessor_count'] == 1
     sealed = bytes.fromhex(sql("SELECT encode(sealed,'hex') FROM redact_tokens_v1.lineage WHERE revision=1"))
     assert len(sealed) > 28 and all(hashlib.sha256(key.encode()).hexdigest().encode() not in sealed for key in keys)
-    acknowledged(2)
+    audit_count('acknowledged', 2)
     docker('rm', '-f', peer)
     containers.remove(peer)
     start('gateway', *gateway)
@@ -187,21 +208,17 @@ OTEL_METRICS_EXPORTER=none
     assert sql('SELECT count(*) FROM redact_tokens_v1.entries') == '0', 'erasure left ciphertext'
     assert request('restore', restore)['text'] == label
     request('redact', body, expected=410)
-    acknowledged(6)
+    audit_count('acknowledged', 6)
     assert sql("SELECT count(*) FROM pg_stat_ssl JOIN pg_stat_activity USING(pid) WHERE ssl AND usename='token_runtime'") == '1'
     sql('UPDATE redact_tokens_v1.lineage SET sealed=set_byte(sealed,0,get_byte(sealed,0) # 1)')
     error = request('vault/context/verify', scope, 1, expected=409)
     assert error['error']['type'] == 'token_store_integrity'
-    acknowledged(7)
+    audit_count('acknowledged', 7)
     assert json.loads(docker(*cli, 'info', 'TEST', '--json').stdout)['state']['messages'] == 9
     print('Image: restart, encrypted lineage, erasure, retirement and 9 JetStream acknowledgements passed')
 
 
-def main():
-    if not __debug__:
-        raise RuntimeError('this test requires Python assertions')
-    image = os.environ['IMAGE']
-    docker('image', 'inspect', image)
+def run(image, native_tls):
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         certificates(work)
@@ -215,7 +232,7 @@ def main():
         containers = []
         docker('network', 'create', '--internal', network)
         try:
-            exercise(work, network, containers, image, commitment)
+            exercise(work, network, containers, image, commitment, native_tls)
         finally:
             if containers:
                 docker('rm', '-fv', *containers, check=False)
@@ -223,4 +240,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if not __debug__:
+        raise RuntimeError('this test requires Python assertions')
+    image = os.environ['IMAGE']
+    docker('image', 'inspect', image)
+    for native_tls in (False, True):
+        print('JetStream: ' + ('native TLS' if native_tls else 'mesh configuration'), flush=True)
+        run(image, native_tls)

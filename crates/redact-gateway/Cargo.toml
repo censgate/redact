@@ -2,7 +2,7 @@
 name = "redact-gateway"
 version.workspace = true
 edition.workspace = true
-rust-version = "1.89"
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -53,7 +53,9 @@ rand = { workspace = true }
 regex = { workspace = true }
 arc-swap = "1.7"
 async-trait = "0.1"
-async-nats = { package = "jitpomi-async-nats", version = "=0.53.0", default-features = false, features = ["jetstream", "nkeys", "aws-lc-rs", "server_2_10", "native-certs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rustls-native-certs = "0.8"
+zeroize = "1"
 minicbor = { version = "2", features = ["std"] }
 nkeys = "0.6"
 hex = "0.4"
@@ -79,6 +81,7 @@ jsonwebtoken = { version = "12", optional = true, features = ["aws_lc_rs"] }
 vaultrs = { version = "0.8", optional = true }
 
 [dev-dependencies]
+async-nats = { version = "0.50", default-features = false, features = ["jetstream", "aws-lc-rs", "server_2_10"] }
 minicbor = { version = "2", features = ["half"] }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tower = { workspace = true, features = ["util"] }

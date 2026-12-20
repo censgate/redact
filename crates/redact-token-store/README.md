@@ -119,7 +119,7 @@ Use fresh databases, `vault.backend: postgres`, `vault.indexed`, authentication,
 a shared 32-byte base64 DEK, positive `ttl_secs` and [JetStream](../../docs/gateway/jetstream.md).
 Omit `legacy_writers_drained`. No KV service is needed.
 
-The [single-shard deployment](../../deploy/kubernetes/postgres/) uses an
+The [single-shard deployment](../../deploy/kubernetes/postgres/) uses a
 `redact-runtime` Secret provisioned by an operator such as External Secrets
 Operator and a `redact-postgres` ConfigMap containing `gateway.yaml`. Set the
 release image and broker DNS name. Use

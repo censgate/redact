@@ -34,9 +34,13 @@ audit:
 Indexed storage and explicit tenant mappings require this export. Match each
 tenant to its authenticated identity and stream subject. For multiple tenants,
 set `auth.tenant_key_files` to a map of tenant names to files containing one
-API key per line, instead of shared keys. For remote NATS use
-`tls://`, a user seed in `nkey_file` and, if needed, `ca_file`. Keep credentials
-out of YAML. Delivery is best effort. Monitor `redact.gateway.audit.records_acknowledged`
+API key per line, instead of shared keys. Grant the publisher access to its
+tenant subjects and subscribe permission on `_INBOX.producer.redact.>` for replies.
+
+For remote NATS use `tls://`, a user seed in `nkey_file` and, if needed,
+`ca_file`. Use the standard NATS `INFO`-then-TLS handshake. The publisher
+reconnects only to the configured endpoint, not discovered servers. Keep
+credentials out of YAML. Delivery is best effort. Monitor `redact.gateway.audit.records_acknowledged`
 and `redact.gateway.audit.records_dropped`;
 neither HTTP success nor a broker acknowledgement proves completeness.
 

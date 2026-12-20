@@ -12,6 +12,189 @@ use redact_gateway::GatewayServer;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use support::*;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+#[derive(Clone, Copy)]
+enum BrokerReply {
+    Disconnect,
+    WrongInbox,
+    Ack(&'static str),
+}
+
+struct Publication {
+    id: String,
+    payload: Vec<u8>,
+}
+
+async fn fake_ledger_broker(
+    replies: Vec<BrokerReply>,
+) -> (String, tokio::task::JoinHandle<Vec<Publication>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut publications = Vec::new();
+        let mut received_pong = false;
+        while publications.len() < replies.len() || !received_pong {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = socket.into_split();
+            let mut reader = BufReader::new(reader);
+            writer
+                .write_all(b"INFO {\"server_id\":\"test\",\"version\":\"2.10.0\",\"proto\":1,\"host\":\"127.0.0.1\",\"port\":4222,\"max_payload\":1048576,\"headers\":true}\r\nPING\r\n")
+                .await
+                .unwrap();
+            let mut subscription = None;
+            let mut connected = false;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let fields: Vec<_> = line.split_ascii_whitespace().collect();
+                match fields.first().copied() {
+                    Some("CONNECT") => connected = true,
+                    Some("SUB") => {
+                        assert!(connected);
+                        assert_eq!(fields.len(), 3);
+                        assert!(fields[1].starts_with("_INBOX.producer.redact."));
+                        assert!(fields[1].ends_with(".*"));
+                        subscription = Some((
+                            fields[1].trim_end_matches('*').to_owned(),
+                            fields[2].to_owned(),
+                        ));
+                    }
+                    Some("PING") => writer.write_all(b"PONG\r\n").await.unwrap(),
+                    Some("PONG") => received_pong = true,
+                    Some("HPUB") => {
+                        assert_eq!(fields.len(), 5);
+                        assert_eq!(fields[1], "ledger.default.redact.request.processed");
+                        let (prefix, sid) =
+                            subscription.as_ref().expect("missing inbox subscription");
+                        assert!(fields[2].starts_with(prefix));
+                        let header_len: usize = fields[3].parse().unwrap();
+                        let total_len: usize = fields[4].parse().unwrap();
+                        assert!(header_len <= total_len);
+                        let mut frame = vec![0; total_len + 2];
+                        reader.read_exact(&mut frame).await.unwrap();
+                        assert_eq!(&frame[total_len..], b"\r\n");
+                        let headers = std::str::from_utf8(&frame[..header_len]).unwrap();
+                        let id = headers
+                            .lines()
+                            .find_map(|header| header.strip_prefix("Nats-Msg-Id:"))
+                            .expect("missing Nats-Msg-Id")
+                            .trim()
+                            .to_owned();
+                        publications.push(Publication {
+                            id,
+                            payload: frame[header_len..total_len].to_vec(),
+                        });
+                        match replies[publications.len() - 1] {
+                            BrokerReply::Disconnect => break,
+                            reply => {
+                                let (subject, body) = match reply {
+                                    BrokerReply::WrongInbox => (
+                                        format!("{prefix}wrong"),
+                                        r#"{"stream":"REDACT_TEST","seq":1}"#,
+                                    ),
+                                    BrokerReply::Ack(body) => (fields[2].to_owned(), body),
+                                    BrokerReply::Disconnect => unreachable!(),
+                                };
+                                writer
+                                    .write_all(
+                                        format!("MSG {subject} {sid} {}\r\n{body}\r\n", body.len())
+                                            .as_bytes(),
+                                    )
+                                    .await
+                                    .unwrap();
+                            }
+                        }
+                    }
+                    other => panic!("unexpected NATS command: {other:?}"),
+                }
+                if publications.len() == replies.len() && received_pong {
+                    return publications;
+                }
+            }
+        }
+        publications
+    });
+    (format!("nats://{address}"), task)
+}
+
+async fn exercise_ledger_broker(replies: Vec<BrokerReply>, succeeds: bool) {
+    let count = replies.len();
+    let (url, broker) = fake_ledger_broker(replies).await;
+    let mut config = ResolvedConfig::default();
+    config.audit.export = AuditExport::Ledger;
+    config.audit.ledger.url = url;
+    config.audit.ledger.tenants.insert("default".into());
+    let audit = redact_gateway::audit::build_dispatcher(&config.audit, None).unwrap();
+    let event = AuditEvent::from_outcome(
+        &Default::default(),
+        AuditContext {
+            tenant: "default".into(),
+            action: "redact".into(),
+            ..Default::default()
+        },
+    );
+    audit.emit(event.clone());
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), audit.shutdown())
+        .await
+        .expect("audit delivery timed out");
+    assert_eq!(result.is_ok(), succeeds);
+    assert_eq!(audit.dropped(), u64::from(!succeeds));
+    let publications = tokio::time::timeout(std::time::Duration::from_secs(3), broker)
+        .await
+        .expect("fake broker did not finish")
+        .unwrap();
+    assert_eq!(publications.len(), count);
+    let first = &publications[0];
+    assert_eq!(
+        first.id,
+        format!(
+            "default/redact/{}/{}",
+            event.event_id,
+            hex::encode(Sha256::digest(&first.payload))
+        )
+    );
+    for publication in &publications[1..] {
+        assert_eq!(publication.id, first.id);
+        assert_eq!(publication.payload, first.payload);
+    }
+}
+
+#[tokio::test]
+async fn ledger_retries_disconnect_and_wrong_inbox_with_same_message_id() {
+    exercise_ledger_broker(
+        vec![
+            BrokerReply::Disconnect,
+            BrokerReply::WrongInbox,
+            BrokerReply::Ack(r#"{"stream":"REDACT_TEST","seq":1,"duplicate":true}"#),
+        ],
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ledger_accepts_a_valid_ack() {
+    exercise_ledger_broker(
+        vec![BrokerReply::Ack(r#"{"stream":"REDACT_TEST","seq":1}"#)],
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ledger_rejects_invalid_acks_after_three_attempts() {
+    for ack in [
+        r#"{"stream":"","seq":1}"#,
+        r#"{"stream":"REDACT_TEST","seq":0}"#,
+        r#"{"error":{"code":503,"description":"unavailable"}}"#,
+        "not json",
+    ] {
+        exercise_ledger_broker(vec![BrokerReply::Ack(ack); 3], false).await;
+    }
+}
 
 #[test]
 fn scoped_oidc_requires_jetstream_and_audience_validation() {

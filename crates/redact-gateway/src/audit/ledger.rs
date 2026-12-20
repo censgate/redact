@@ -4,18 +4,19 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::time::Duration;
 
-use async_nats::{jetstream, ConnectOptions, ServerAddr};
 use async_trait::async_trait;
 use axum::response::Response;
 use minicbor::Encoder;
 use opentelemetry::trace::TraceContextExt;
 use sha2::{Digest, Sha256};
-use tokio::sync::OnceCell;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::{AuditContext, AuditDispatcher, AuditError, AuditEvent, AuditOutcome, AuditSink};
-use crate::config::AuditSettings;
+use crate::config::{AuditSettings, LedgerAddress};
 use crate::redact::RedactionOutcome;
+
+mod publisher;
+mod wire;
 
 const RECORD_TYPE: &str = "redact.request.processed";
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -93,9 +94,7 @@ pub(super) fn capture_stage(stage: &AuditEvent) -> bool {
 }
 
 pub(super) struct LedgerSink {
-    address: ServerAddr,
-    options: ConnectOptions,
-    context: OnceCell<jetstream::Context>,
+    publisher: publisher::Publisher,
     metrics: Option<crate::telemetry::Metrics>,
 }
 
@@ -108,44 +107,11 @@ impl std::fmt::Debug for LedgerSink {
 impl LedgerSink {
     pub(super) fn new(
         audit: &AuditSettings,
-        address: ServerAddr,
+        address: LedgerAddress,
         metrics: Option<crate::telemetry::Metrics>,
     ) -> Result<Self, AuditError> {
-        let settings = &audit.ledger;
-        let mut options = ConnectOptions::new()
-            .custom_inbox_prefix("_INBOX.producer.redact")
-            .ignore_discovered_servers()
-            .event_callback(|event| async move {
-                if matches!(
-                    event,
-                    async_nats::Event::ServerError(_) | async_nats::Event::ClientError(_)
-                ) {
-                    tracing::warn!("ledger broker reported a connection or protocol error");
-                }
-            })
-            .require_tls(address.tls_required());
-        if let Some(path) = &settings.nkey_file {
-            let seed = std::fs::read_to_string(path)
-                .map_err(|_| AuditError::Config("cannot read ledger workload seed".into()))?;
-            let seed = seed.trim();
-            if !nkeys::KeyPair::from_seed(seed)
-                .is_ok_and(|key| key.key_pair_type() == nkeys::KeyPairType::User)
-            {
-                return Err(AuditError::Config(
-                    "invalid ledger workload user seed".into(),
-                ));
-            }
-            options = options.nkey(seed.to_owned());
-        }
-        if let Some(path) = &settings.ca_file {
-            std::fs::File::open(path)
-                .map_err(|_| AuditError::Config("cannot read ledger CA".into()))?;
-            options = options.add_root_certificates(path.clone());
-        }
         Ok(Self {
-            address,
-            options,
-            context: OnceCell::new(),
+            publisher: publisher::Publisher::new(&audit.ledger, address)?,
             metrics,
         })
     }
@@ -158,32 +124,13 @@ impl LedgerSink {
             event.event_id,
             hex::encode(Sha256::digest(&payload))
         );
-        let context = self
-            .context
-            .get_or_try_init(|| async {
-                self.options
-                    .clone()
-                    .connect(self.address.clone())
-                    .await
-                    .map(jetstream::new)
-            })
-            .await
-            .map_err(|_| AuditError::Sink("ledger connection failed".into()))?;
-        let mut headers = async_nats::HeaderMap::new();
-        headers.insert("Nats-Msg-Id", id.as_str());
-        let ack = context
-            .publish_with_headers(
+        self.publisher
+            .publish(
                 format!("ledger.{}.{RECORD_TYPE}", event.tenant),
-                headers,
-                payload.into(),
+                id,
+                payload,
             )
-            .await
-            .map_err(|_| AuditError::Sink("ledger publish failed".into()))?
-            .await
-            .map_err(|_| AuditError::Sink("ledger publish not acknowledged".into()))?;
-        if ack.sequence == 0 || ack.stream.is_empty() {
-            return Err(AuditError::Sink("invalid ledger acknowledgement".into()));
-        }
+            .await?;
         if let Some(metrics) = &self.metrics {
             metrics.record_audit_acknowledged();
         }

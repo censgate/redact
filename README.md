@@ -98,9 +98,8 @@ Layers and safety rails: [`docs/scanning-model.md`](docs/scanning-model.md).
 
 ### Audit a gateway deployment
 
-Building the gateway requires Rust 1.89 or newer. The local example runs without
-a broker. For indexed or tenant-scoped service, configure
-[JetStream](docs/gateway/jetstream.md) first.
+The local example runs without a broker. For indexed or tenant-scoped service,
+configure [JetStream](docs/gateway/jetstream.md) first.
 
 ```bash
 cargo install redact-gateway

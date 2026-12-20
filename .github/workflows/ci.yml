@@ -363,13 +363,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build with MSRV
-        run: cargo build --locked --workspace --exclude redact-gateway --all-features
-
-      - name: Install gateway MSRV
-        uses: dtolnay/rust-toolchain@1.89
-
-      - name: Build gateway with MSRV
-        run: cargo build --locked -p redact-gateway --all-features
+        run: cargo build --locked --workspace --all-features
 
   # Independent of the OS/Rust matrix so it does not multiply CI time.
   gateway-examples:
