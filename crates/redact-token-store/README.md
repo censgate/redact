@@ -119,6 +119,16 @@ Use fresh databases, `vault.backend: postgres`, `vault.indexed`, authentication,
 a shared 32-byte base64 DEK, positive `ttl_secs` and [JetStream](../../docs/gateway/jetstream.md).
 Omit `legacy_writers_drained`. No KV service is needed.
 
+The [single-shard deployment](../../deploy/kubernetes/postgres/) uses an
+`redact-runtime` Secret provisioned by an operator such as External Secrets
+Operator and a `redact-postgres` ConfigMap containing `gateway.yaml`. Set the
+release image and broker DNS name. Use
+`mesh_mtls: true` only where the network enforces mutual TLS for service
+traffic, including NATS. Otherwise use [native TLS](../../docs/gateway/jetstream.md).
+Supply `api-keys`, `dek`, `database-url`, `ca.crt` and `user.seed` at startup
+and restart replicas after credential changes. Shared keys represent one
+tenant; use tenant key files and matching stream subjects for multiple tenants.
+
 1. Apply the baseline and numbered migrations as described above, including
    `000001_lineage.sql`. Grant only the runtime permissions listed above.
 2. For each replica provide the same ordered logical `shard_ids` and 256-entry
@@ -146,6 +156,23 @@ Omit `legacy_writers_drained`. No KV service is needed.
    credentials before serving. Startup and readiness check every shard's
    configuration, forced RLS, policy and grants. Verify broker access separately.
    No request populates a missing generation or falls back to KV or memory.
+
+### Transaction pooling
+
+Use a maintained PgBouncer release with protocol-level prepared statement
+tracking (introduced in 1.21). Set `pool_mode = transaction` and explicitly
+set `max_prepared_statements = 200` (nonzero required). SQLx uses named
+statements even with its cache disabled. The gateway omits `extra_float_digits`
+at startup; no `ignore_startup_parameters` exception is needed. Tenant scope
+is transaction-local. Budget up to 16 client connections per replica per shard.
+
+Use `sslmode=verify-full&sslrootcert=/run/redact/ca.crt` on the runtime URL
+with the pooler's certificate name. Set `client_tls_sslmode = require` with
+the pooler's certificate and key, and `server_tls_sslmode = verify-full` with
+`server_tls_ca_file` and the database's certificate name. Run schema changes
+directly against the database, not through the transaction pool.
+
+### Retention and recovery
 
 Credential lineage is encrypted and tenant-scoped (1 MiB per graph). Erase
 and verify follow up to 32 predecessors. Rotation never grants restore rights.
@@ -310,6 +337,17 @@ For standalone acceptance, omit `TOKEN_STORE_BAO_BIN`, put OpenSSL 3 and
 This starts no KV server. It exercises two gateway processes with verified
 database TLS, concurrent rotation, restart, isolation, readiness failures,
 expiry cleanup, tamper rejection, erasure and JetStream reconciliation.
+
+To test the packaged gateway instead, use Docker, Cargo, Python 3 and OpenSSL 3:
+
+```sh
+docker build -f Dockerfile.gateway -t redact-gateway:test .
+IMAGE=redact-gateway:test python3 scripts/token-store/test-image.py
+```
+
+This uses an isolated Docker network with no KV service. It exercises the
+example configuration against transaction-pooled PostgreSQL and NKey-authenticated
+JetStream. It does not install or test a service mesh.
 
 For the two-process migration acceptance run, put `nats-server` on `PATH` and set
 `TOKEN_STORE_RUN_BETA_ACCEPTANCE=1`. The harness starts a disposable loopback

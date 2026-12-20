@@ -86,7 +86,13 @@ jobs:
           key: nightly-msrv
 
       - name: Build with MSRV
-        run: cargo build --workspace --all-features
+        run: cargo build --locked --workspace --exclude redact-gateway --all-features
+
+      - name: Install gateway MSRV
+        uses: dtolnay/rust-toolchain@1.89
+
+      - name: Build gateway with MSRV
+        run: cargo build --locked -p redact-gateway --all-features
 
   # Fixed-time cargo-fuzz run per target (docs/testing.md#fuzzing). A crash,
   # timeout or OOM fails the job and uploads the reproducing input.

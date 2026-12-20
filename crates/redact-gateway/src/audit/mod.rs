@@ -426,7 +426,11 @@ pub(crate) fn build_with_metrics(
                 .ledger
                 .address()
                 .map_err(|err| AuditError::Config(err.to_string()))?;
-            let sink = Arc::new(ledger::LedgerSink::new(settings, address)?);
+            let sink = Arc::new(ledger::LedgerSink::new(
+                settings,
+                address,
+                dropped.metrics.clone(),
+            )?);
             let mut queues = BTreeMap::new();
             for tenant in &settings.ledger.tenants {
                 queues.insert(tenant.clone(), spawn(sink.clone(), 32));

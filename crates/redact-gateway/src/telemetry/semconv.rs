@@ -139,6 +139,10 @@ pub const REDACT_GATEWAY_TOKENMAP_OPERATION_DURATION: &str =
 /// Counter of audit records lost to queue or delivery failures. Unit: `{record}`.
 pub const REDACT_GATEWAY_AUDIT_RECORDS_DROPPED: &str = "redact.gateway.audit.records_dropped";
 
+/// JetStream publishes with a validated acknowledgement. Unit: `{record}`.
+pub const REDACT_GATEWAY_AUDIT_RECORDS_ACKNOWLEDGED: &str =
+    "redact.gateway.audit.records_acknowledged";
+
 /// Spec-advised explicit bucket boundaries for HTTP request duration histograms.
 pub const HTTP_DURATION_BOUNDS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,

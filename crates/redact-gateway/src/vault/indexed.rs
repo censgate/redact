@@ -36,7 +36,7 @@ fn connection_options(url: &str) -> Result<PgConnectOptions, TokenMapError> {
     {
         return Err(failure(Error::Invalid));
     }
-    Ok(options)
+    Ok(options.extra_float_digits(None))
 }
 
 /// Build bounded shard pools and validate their operator-installed generation.

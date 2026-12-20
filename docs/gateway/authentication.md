@@ -55,7 +55,7 @@ or
 x-api-key: key-one
 ```
 
-The subject is `key:` plus the full SHA-256 hex of the key. Shared `api_keys` all resolve to `default`. For multiple tenants, use [tenant key files and JetStream](jetstream.md#provisioning) instead. Each inbound key belongs to exactly one tenant. The Ledger record never contains a subject.
+The subject is `key:` plus the full SHA-256 hex of the key. Shared `api_keys` all resolve to `default`. For multiple tenants, use [tenant key files and JetStream](jetstream.md#provisioning) instead. Each inbound key belongs to exactly one tenant. The `ledger` export never includes a subject.
 
 ## OIDC mode
 
@@ -157,4 +157,4 @@ Configure the API in Auth0 with that identifier as the audience, and mint access
 | `scopes` | JWT scopes |
 | `mode` | `"none"`, `"api_key"`, or `"oidc"` |
 
-Denied authentications can emit `redact.gateway.auth_denied` to log sinks and a `redact.gateway.authenticate` span with outcome `denied`. They are not assigned to a Ledger tenant.
+Denied authentications can emit `redact.gateway.auth_denied` to log sinks and a `redact.gateway.authenticate` span with outcome `denied`. They have no authenticated tenant and are excluded from the `ledger` export.

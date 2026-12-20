@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `redact-gateway` now requires Rust 1.89 for its NATS client with `nkeys` 0.6.
+  The other crates retain Rust 1.88 support.
 - New installations can select [standalone PostgreSQL](crates/redact-token-store/README.md#standalone-postgresql)
   for indexed tokens and encrypted credential lineage. Remote PostgreSQL now
   requires `sslmode=verify-full`. Existing indexed KV migrations keep their source.

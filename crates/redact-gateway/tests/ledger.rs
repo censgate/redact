@@ -52,8 +52,8 @@ audit:
         .unwrap();
     config.validate().unwrap();
     assert_eq!(
-        config.audit.ledger.nkey_file.as_ref().unwrap().to_str(),
-        Some("/test/redact.seed")
+        config.audit.ledger.nkey_file.as_deref().unwrap(),
+        std::path::Path::new("/test").join("redact.seed")
     );
     let mut next = config.clone();
     next.audit.ledger.tenants = ["other".into()].into();

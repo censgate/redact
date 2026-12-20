@@ -36,7 +36,8 @@ tenant to its authenticated identity and stream subject. For multiple tenants,
 set `auth.tenant_key_files` to a map of tenant names to files containing one
 API key per line, instead of shared keys. For remote NATS use
 `tls://`, a user seed in `nkey_file` and, if needed, `ca_file`. Keep credentials
-out of YAML. Delivery is best effort. Monitor `redact.gateway.audit.records_dropped`;
+out of YAML. Delivery is best effort. Monitor `redact.gateway.audit.records_acknowledged`
+and `redact.gateway.audit.records_dropped`;
 neither HTTP success nor a broker acknowledgement proves completeness.
 
 ## Redact CBOR

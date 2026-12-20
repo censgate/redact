@@ -96,6 +96,7 @@ pub(super) struct LedgerSink {
     address: ServerAddr,
     options: ConnectOptions,
     context: OnceCell<jetstream::Context>,
+    metrics: Option<crate::telemetry::Metrics>,
 }
 
 impl std::fmt::Debug for LedgerSink {
@@ -105,7 +106,11 @@ impl std::fmt::Debug for LedgerSink {
 }
 
 impl LedgerSink {
-    pub(super) fn new(audit: &AuditSettings, address: ServerAddr) -> Result<Self, AuditError> {
+    pub(super) fn new(
+        audit: &AuditSettings,
+        address: ServerAddr,
+        metrics: Option<crate::telemetry::Metrics>,
+    ) -> Result<Self, AuditError> {
         let settings = &audit.ledger;
         let mut options = ConnectOptions::new()
             .custom_inbox_prefix("_INBOX.producer.redact")
@@ -141,6 +146,7 @@ impl LedgerSink {
             address,
             options,
             context: OnceCell::new(),
+            metrics,
         })
     }
 
@@ -177,6 +183,9 @@ impl LedgerSink {
             .map_err(|_| AuditError::Sink("ledger publish not acknowledged".into()))?;
         if ack.sequence == 0 || ack.stream.is_empty() {
             return Err(AuditError::Sink("invalid ledger acknowledgement".into()));
+        }
+        if let Some(metrics) = &self.metrics {
+            metrics.record_audit_acknowledged();
         }
         Ok(())
     }

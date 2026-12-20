@@ -100,9 +100,9 @@ Emission is asynchronous:
 2. A background worker drains the queue and calls the sink.
 3. Transient failures get three attempts total, with 10 ms and 20 ms pauses. Permanent configuration or encoding failures are not retried.
 4. If the queue is **full**, the record is **dropped**, a drop counter increments, and a rate-limited warning is logged (first drop and every 100 thereafter). The HTTP request is never blocked on audit I/O.
-5. Queue losses and failed deliveries are counted once in `redact.gateway.audit.records_dropped`. Ledger queues are per tenant and publishes can complete out of order.
+5. Queue losses and failed deliveries are counted once in `redact.gateway.audit.records_dropped`. The `ledger` export queues records per tenant and publishes can complete out of order.
 
-Under sustained overload, investigate downstream throughput and reconcile lost records. A larger queue cannot solve a sustained rate mismatch. OTLP is a separate log export mode, not a fallback for Ledger.
+Under sustained overload, investigate downstream throughput and reconcile lost records. A larger queue cannot solve a sustained rate mismatch. OTLP is a separate log export mode, not a fallback for the `ledger` export.
 
 ## Building a durable pipeline
 
