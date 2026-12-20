@@ -312,7 +312,7 @@ async fn batch_budget_and_context_budget_resume_where_they_stopped() {
     assert_eq!(fake.expired("ctx-b"), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deadline_stops_before_the_next_batch() {
     let mut slow = eligible(1000);
     slow.delay = Some(Duration::from_millis(30));
@@ -328,7 +328,8 @@ async fn deadline_stops_before_the_next_batch() {
         .await
         .unwrap();
     assert_eq!(summary.stop_reason, Some(StopReason::Deadline));
-    assert!(summary.batches >= 1 && summary.batches <= 3);
+    assert_eq!(summary.batches, 2);
+    assert_eq!(fake.purge_calls("ctx-a"), 2);
     assert_eq!(store.read().unwrap().unwrap().next_index, 0);
 }
 
@@ -385,7 +386,7 @@ async fn held_lock_and_corrupt_checkpoint_fail_closed() {
     assert_eq!(fake.state_calls("ctx-a"), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn interrupted_run_releases_lock_and_resumes_after_completed_contexts() {
     let mut slow = eligible(5);
     slow.delay = Some(Duration::from_secs(3600));
