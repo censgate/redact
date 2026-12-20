@@ -8,6 +8,9 @@ use crate::{
 use sqlx::{PgPool, Postgres as Pg, Row, Transaction};
 use std::{collections::BTreeMap, sync::Arc};
 
+mod lineage;
+pub use lineage::LineageStore;
+
 // Keep point lookups parameterized per requested key. OFFSET 0 prevents the
 // planner from flattening the lateral subquery into a context-wide join under
 // RLS. The execution-plan regression counts visited rows, not just output rows.
@@ -24,6 +27,7 @@ pub const SCHEMA: &str = include_str!("schema.sql");
 /// One dedicated database shard with a bounded, caller-configured pool.
 pub struct Postgres {
     pool: PgPool,
+    generation: Option<(String, String)>,
 }
 
 impl Postgres {
@@ -52,7 +56,27 @@ impl Postgres {
     /// Reject superuser, BYPASSRLS and table-owner runtime connections.
     /// Set a finite pool acquire_timeout and max_connections at construction.
     pub async fn new(pool: PgPool) -> Result<Self, Error> {
-        let store = Self { pool };
+        let store = Self {
+            pool,
+            generation: None,
+        };
+        store.health().await?;
+        Ok(store)
+    }
+
+    /// Require a standalone generation and its lineage privileges at every probe.
+    ///
+    /// # Errors
+    /// Fails if the shard is unavailable, mismatched or lacks safe runtime grants.
+    pub async fn standalone(
+        pool: PgPool,
+        commitment: String,
+        shard_id: String,
+    ) -> Result<Self, Error> {
+        let store = Self {
+            pool,
+            generation: Some((commitment, shard_id)),
+        };
         store.health().await?;
         Ok(store)
     }
@@ -90,6 +114,16 @@ fn entry(row: sqlx::postgres::PgRow) -> Result<Entry, Error> {
 #[async_trait::async_trait]
 impl TokenStore for Postgres {
     async fn health(&self) -> Result<(), Error> {
+        if let Some((commitment, shard_id)) = &self.generation {
+            self.verify_configuration(commitment, shard_id).await?;
+            let valid: bool = sqlx::query_scalar(include_str!("postgres/lineage-check.sql"))
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            if !valid {
+                return Err(Error::Invalid);
+            }
+        }
         let safe: bool = sqlx::query_scalar(include_str!("runtime-check.sql"))
             .fetch_one(&self.pool)
             .await

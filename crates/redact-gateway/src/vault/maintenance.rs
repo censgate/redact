@@ -9,7 +9,7 @@
 //! [`IndexedStore::purge_expired`] for each eligible context until it reports
 //! zero, in batches of at most [`MAX_BATCH`] entries. It never enumerates
 //! storage, never deletes identity reservations and never starts a legacy
-//! migration: contexts that were not already imported are skipped.
+//! migration: missing contexts and pending legacy imports are skipped.
 //!
 //! Progress is a durable, identifier-free cursor (inventory digest and index)
 //! written atomically after every context, so an interrupted run resumes

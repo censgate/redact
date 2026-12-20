@@ -12,6 +12,7 @@ The subsystem that stores sealed mappings is the **token map**. You configure it
 |---------|--------------------------|------------|
 | Off | `off` (default) | No durable map. Not HashiCorp Vault. |
 | Memory | `memory` | Process-local map with TTL. Not HashiCorp Vault. |
+| PostgreSQL | `postgres` | Standalone indexed storage for new deployments. |
 | KV v2 | `vault_kv2` | Speaks the HashiCorp Vault KV v2 HTTP API (HashiCorp Vault or OpenBao). |
 
 Setting `CENSGATE_VAULT_BACKEND=memory` selects the in-process token map. It does not contact Vault.
@@ -21,7 +22,7 @@ Setting `CENSGATE_VAULT_BACKEND=memory` selects the in-process token map. It doe
 1. Detection finds a span; policy decides `tokenize`.
 2. The session looks up the plaintext: the same value in one session reuses the same token so the model sees a consistent world.
 3. Otherwise it mints `[ENTITY_TYPE_N]`, seals the original with the process sealing key (DEK), and records a `TokenMapping`.
-4. After the request is rewritten, new mappings are written to the token map (`put`) under `(tenant, session)`.
+4. Indexed storage atomically interns values under the authenticated tenant and subject-bound context, replacing temporary labels with durable identities. Non-indexed stores use `put`.
 5. On the response path (when `restore_responses` is true), known tokens are opened with the DEK and substituted back into the body returned to the caller.
 
 Tokens without a mapping are left verbatim during restore so a missing entry does not silently delete model text.
@@ -31,7 +32,7 @@ Tokens without a mapping are left verbatim during restore so a missing entry doe
 | Setting | Behavior |
 |---------|----------|
 | `CENSGATE_TOKEN_DEK` / `vault.data_encryption_key` | Base64-encoded 32-byte key shared by every replica that must restore each other's tokens |
-| Unset | Process generates an ephemeral key; tokens cannot be restored after a restart or by another replica |
+| Unset | Indexed storage refuses startup. Other modes generate an ephemeral key; tokens cannot be restored after a restart or by another replica. |
 
 Generate a key:
 
@@ -48,9 +49,18 @@ Startup refuses a key that is not valid base64, that does not decode to 32 bytes
 |---------|--------------------------|-----------|
 | Off | `off` (default) | No persistence. Tokens are minted and restored **within the request that created them**; they cannot be resumed by a later request, recovered through `/v1/restore`, or shared with another replica. |
 | Memory | `memory` | Process-local map with TTL. Tokens do not survive a restart or reach another replica. Suitable for development and single-node testing. |
-| KV v2 | `vault_kv2` | Speaks the HashiCorp Vault KV v2 HTTP API; works with both **HashiCorp Vault** and **OpenBao**. Production authenticates with **Kubernetes auth** against a dedicated KV v2 token-map service. A static token is local-dev only. |
+| PostgreSQL | `postgres` | Durable mappings, identity reservations, erasure fences and encrypted tenant lineage. Requires `vault.indexed`. |
+| KV v2 | `vault_kv2` | Existing deployments and explicit migration from a dedicated KV v2 service. A static token is local-dev only. |
 
-Sealed-mapping property: stores hold only `sealed_value` ciphertext plus metadata (`token`, `entity_type`, `created_at`). Opening always requires the gateway DEK.
+Stores hold sealed originals and lookup metadata. Opening always requires the gateway DEK.
+
+### Indexed storage
+
+With `vault.indexed` enabled, PostgreSQL handles atomic allocation and selective
+resolution instead of rewriting the full map. Use [standalone PostgreSQL](../../crates/redact-token-store/README.md#standalone-postgresql)
+on new installations. Only indexed `vault_kv2` uses a fenced source and keeps
+lineage there. Follow the [migration protocol](../../crates/redact-token-store/README.md#migration-protocol)
+for existing data. Both modes require [JetStream](jetstream.md).
 
 ### Indexed storage errors
 
@@ -80,7 +90,7 @@ OpenBao tombstone response), and a destroyed older version that fails its
 version read or a malformed payload that fails decoding keeps
 `token_store_unavailable`; none of these signal a roll-forward.
 
-When any profile uses `tokenize` with backend `off`, startup succeeds and logs a warning describing the in-request-only boundary above. Prefer `memory` or `vault_kv2` whenever sessions must span requests.
+When any profile uses `tokenize` with backend `off`, startup succeeds and logs a warning describing the in-request-only boundary above. Prefer `postgres` for durable sessions.
 
 ### Memory
 
@@ -91,7 +101,7 @@ export CENSGATE_TOKEN_DEK="$(openssl rand -base64 32)"
 export CENSGATE_DEFAULT_PROFILE=reversible
 ```
 
-### Vault / OpenBao KV v2
+### Legacy Vault / OpenBao KV v2
 
 Local-dev (static token, compose OpenBao `-dev`):
 
@@ -119,7 +129,7 @@ export CENSGATE_TOKEN_DEK   # projected by ESO from the secrets store
 
 Paths are `{prefix}/{tenant}/{session}` with tenant and session percent-encoded so `/` and `..` cannot escape the prefix. Writes merge with existing mappings using KV v2 check-and-set (`options.cas`) with up to eight jittered read-merge-write retries. An empty incoming mapping set skips the write. Under sustained contention on a single session a write can still exhaust those retries and fail the request. Expired sessions are treated as absent. `/readyz` caches OpenBao health for two seconds.
 
-OSS gateway `vault_kv2` on a dedicated token-map service is the supported multi-replica path. A consuming application may still seal display names locally with its own DEK; that is a different contract.
+This KV service is not a prerequisite for standalone PostgreSQL.
 
 Requires the `vault` Cargo feature (enabled by default).
 
@@ -229,6 +239,7 @@ Lineage persistence follows the token-map backend:
 | Backend | Lineage durability |
 |---------|--------------------|
 | `memory` | Process-local. Lost on restart. Suitable for tests. |
+| `postgres` | One encrypted, revisioned tenant graph. Survives restart. Links extend erase and verify, never restore rights. |
 | `vault_kv2` | One tenant graph at `{prefix}/_lineage/{tenant}/graph` (CAS). Subjects are not placed in the path. Survives restart. |
 | `off` | Register, erase, and verify return **503**. |
 

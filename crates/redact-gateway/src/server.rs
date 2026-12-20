@@ -12,9 +12,9 @@ use redact_ner::{IdentityNerOptions, IdentityRecognizer};
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
-use crate::audit::{build_dispatcher, AuditDispatcher};
+use crate::audit::{build_with_metrics, AuditDispatcher};
 use crate::auth::{build_authenticator, Authenticator};
-use crate::config::{ConfigHandle, ResolvedConfig};
+use crate::config::{ConfigHandle, ResolvedConfig, VaultBackend};
 use crate::packs::load_packs;
 use crate::proxy::ProviderClient;
 use crate::redact::token::Dek;
@@ -40,13 +40,13 @@ pub async fn check_token_store(config: &ResolvedConfig) -> Result<&'static str> 
         .context("check-token-store requires an indexed candidate configuration")?;
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let dek = build_dek(config)?;
-        let source = build_store(&config.vault)
-            .await
-            .map_err(|_| anyhow::anyhow!("token-store source initialization failed"))?;
-        source
-            .health()
-            .await
-            .map_err(|_| anyhow::anyhow!("token-store source health probe failed"))?;
+        let source = indexed_source(config).await?;
+        if let Some(source) = &source {
+            source
+                .health()
+                .await
+                .map_err(|_| anyhow::anyhow!("token-store source health probe failed"))?;
+        }
         let target = crate::vault::indexed::build(settings, source, dek, config.vault.ttl_secs)
             .await
             .context("token-store generation or runtime prerequisites failed")?;
@@ -62,7 +62,7 @@ pub async fn check_token_store(config: &ResolvedConfig) -> Result<&'static str> 
 
 /// Run one bounded expiry-maintenance slice against the configured indexed
 /// generation. Requires an indexed configuration; never serves traffic, loads
-/// NER or contacts the inference provider. Only already imported contexts in
+/// NER or contacts the inference provider. Only eligible contexts in
 /// the authorized inventory are purged; see [`crate::vault::maintenance`].
 pub async fn maintain_token_store(
     config: &ResolvedConfig,
@@ -85,9 +85,7 @@ pub async fn maintain_token_store(
     let store = CheckpointStore::new(checkpoint);
     let target = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let dek = build_dek(config)?;
-        let source = build_store(&config.vault)
-            .await
-            .map_err(|_| anyhow::anyhow!("token-store source initialization failed"))?;
+        let source = indexed_source(config).await?;
         let target = crate::vault::indexed::build(settings, source, dek, config.vault.ttl_secs)
             .await
             .context("token-store generation or runtime prerequisites failed")?;
@@ -116,6 +114,17 @@ pub async fn maintain_token_store(
         () = shutdown_signal() => anyhow::bail!(
             "token-store maintenance interrupted by shutdown signal; progress up to the last completed context is saved"
         ),
+    }
+}
+
+async fn indexed_source(config: &ResolvedConfig) -> Result<Option<Arc<dyn TokenMapStore>>> {
+    if config.vault.backend == VaultBackend::Postgres {
+        Ok(None)
+    } else {
+        build_store(&config.vault)
+            .await
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("token-store source initialization failed"))
     }
 }
 
@@ -152,17 +161,17 @@ impl GatewayServer {
 
         let dek = build_dek(&config)?;
 
-        let tokens = build_store(&config.vault)
-            .await
-            .context("could not initialize the token map backend")?;
         let tokens: Arc<dyn TokenMapStore> = if let Some(settings) = &config.vault.indexed {
+            let source = indexed_source(&config).await?;
             Arc::new(
-                crate::vault::indexed::build(settings, tokens, dek.clone(), config.vault.ttl_secs)
+                crate::vault::indexed::build(settings, source, dek.clone(), config.vault.ttl_secs)
                     .await
                     .context("could not validate indexed token-store generation")?,
             )
         } else {
-            tokens
+            build_store(&config.vault)
+                .await
+                .context("could not initialize the token map backend")?
         };
         if tokens.backend_name() != "off" {
             if let Err(err) = tokens.health().await {
@@ -186,17 +195,26 @@ impl GatewayServer {
         };
 
         let audit = Arc::new(
-            build_dispatcher(&config.audit, telemetry.logger_provider())
-                .context("could not initialize audit emission")?,
+            build_with_metrics(
+                &config.audit,
+                telemetry.logger_provider(),
+                Some(telemetry.metrics().clone()),
+            )
+            .context("could not initialize audit emission")?,
         );
 
         let provider = ProviderClient::from_settings(&config.provider)
             .context("could not build the provider client")?;
 
+        let redact_parallelism = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1);
         let handle = ConfigHandle::new(config);
         let state = AppState {
             config: handle.clone(),
             engine,
+            redact_compute: Arc::new(tokio::sync::Semaphore::new(redact_parallelism)),
+            redact_admission: Arc::new(tokio::sync::Semaphore::new(redact_parallelism + 64)),
             provider,
             dek,
             tokens,
@@ -284,8 +302,10 @@ impl GatewayServer {
             .await
             .context("server error");
 
-        if let Err(err) = audit.shutdown().await {
-            warn!(error = %err, "audit dispatcher did not shut down cleanly");
+        match tokio::time::timeout(std::time::Duration::from_secs(15), audit.shutdown()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => warn!(error = %err, "audit dispatcher did not shut down cleanly"),
+            Err(_) => warn!("audit drain timed out; pending records may be lost"),
         }
         self.state.telemetry.shutdown();
         result

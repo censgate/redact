@@ -43,12 +43,24 @@ def apply_schema(psql, root):
     for migration in sorted(migrations.glob('*.sql')):
         run(psql + ['--single-transaction', '-f', str(migration)], stdout=subprocess.DEVNULL)
 
+def local_tls(work):
+    def openssl(*args):
+        run(['openssl', *args], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Fixture CA',
+            '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', 'ca.key', '-out', 'ca.crt')
+    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
+            '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', 'pg/server.key', '-out', 'server.csr')
+    openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-days', '1',
+            '-copy_extensions', 'copy', '-out', 'pg/server.crt')
+    (work/'pg/server.key').chmod(0o600)
+
 def main():
     from preflight_contract import exercise as preflight_contract
     root = pathlib.Path(__file__).resolve().parents[2]
     pgbin = pathlib.Path(os.environ['TOKEN_STORE_PG_BIN'])
     pgshare = os.environ['TOKEN_STORE_PG_SHARE']
-    baobin = os.environ['TOKEN_STORE_BAO_BIN']
+    greenfield = os.environ.get('TOKEN_STORE_RUN_GREENFIELD_ACCEPTANCE') == '1'
+    baobin = None if greenfield else os.environ['TOKEN_STORE_BAO_BIN']
     processes = []
     with tempfile.TemporaryDirectory(prefix='token-store-contract-') as work:
         work = pathlib.Path(work)
@@ -56,7 +68,11 @@ def main():
             run([str(pgbin/'initdb'), '-D', str(work/'pg'), '-L', pgshare, '--auth=trust', '--encoding=UTF8', '--no-locale'], stdout=subprocess.DEVNULL)
             pglog = open(work/'postgres.log', 'w')
             pgport = unused_port()
-            processes.append(subprocess.Popen([str(pgbin/'postgres'), '-D', str(work/'pg'), '-p', str(pgport), '-h', '127.0.0.1', '-c', 'unix_socket_directories='], stdout=pglog, stderr=pglog))
+            postgres = [str(pgbin/'postgres'), '-D', str(work/'pg'), '-p', str(pgport), '-h', '127.0.0.1', '-c', 'unix_socket_directories=']
+            if greenfield:
+                local_tls(work)
+                postgres += ['-c', 'ssl=on']
+            processes.append(subprocess.Popen(postgres, stdout=pglog, stderr=pglog))
             ready(processes[0], pgport)
             psql = [str(pgbin/'psql'), '-h', '127.0.0.1', '-p', str(pgport), '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
             verify_postgres(processes[0], psql, work/'pg')
@@ -68,9 +84,27 @@ def main():
             shard_psql = psql + ['-d', 'token_shard_fixture']
             verify_postgres(processes[0], shard_psql, work/'pg')
             apply_schema(shard_psql, root)
+            generation = '' if greenfield else "INSERT INTO redact_tokens_v1.configuration VALUES(true, repeat('a',64), 'synthetic-shard');"
             for connection in [psql, shard_psql]:
                 verify_postgres(processes[0], connection, work/'pg')
-                run(connection + ['-c', "GRANT USAGE ON SCHEMA redact_tokens_v1 TO token_runtime; GRANT SELECT,INSERT,UPDATE,DELETE ON redact_tokens_v1.contexts,redact_tokens_v1.entries,redact_tokens_v1.aliases TO token_runtime; GRANT SELECT ON redact_tokens_v1.configuration TO token_runtime; INSERT INTO redact_tokens_v1.configuration VALUES(true, repeat('a',64), 'synthetic-shard');"], stdout=subprocess.DEVNULL)
+                run(connection + ['-c', "GRANT USAGE ON SCHEMA redact_tokens_v1 TO token_runtime; GRANT SELECT,INSERT,UPDATE,DELETE ON redact_tokens_v1.contexts,redact_tokens_v1.entries,redact_tokens_v1.aliases TO token_runtime; GRANT SELECT ON redact_tokens_v1.configuration TO token_runtime; " + generation], stdout=subprocess.DEVNULL)
+            def fixture_sql(index, statement):
+                connection = [psql, shard_psql][index]
+                verify_postgres(processes[0], connection, work/'pg')
+                return run(connection + ['-At', '-c', statement], capture_output=True, text=True).stdout
+
+            env = dict(os.environ, OTEL_SDK_DISABLED='true',
+                       TOKEN_STORE_PG_URL=f'postgres://token_runtime@127.0.0.1:{pgport}/postgres',
+                       TOKEN_STORE_PG_URL_2=f'postgres://token_runtime@127.0.0.1:{pgport}/token_shard_fixture')
+            if greenfield:
+                from beta_acceptance import exercise
+                for name in ['TOKEN_STORE_PG_URL', 'TOKEN_STORE_PG_URL_2']:
+                    env[name] += f'?sslmode=verify-full&sslrootcert={work}/ca.crt'
+                for index in range(2):
+                    fixture_sql(index, 'GRANT SELECT,INSERT,UPDATE ON redact_tokens_v1.lineage TO token_runtime')
+                run(['cargo', 'build', '-p', 'redact-gateway'], cwd=root, env=env)
+                exercise(root, work, env, fixture_sql, greenfield=True)
+                return
             baolog = open(work/'openbao.log', 'w')
             baoport = unused_port()
             baoargs = [baobin, 'server', '-dev', f'-dev-listen-address=127.0.0.1:{baoport}']
@@ -89,11 +123,7 @@ def main():
             tokenfile = work/'token'
             tokenfile.write_text(token.group(1))
             tokenfile.chmod(0o600)
-            env = dict(os.environ, OTEL_SDK_DISABLED='true', TOKEN_STORE_PG_URL=f'postgres://token_runtime@127.0.0.1:{pgport}/postgres', TOKEN_STORE_PG_URL_2=f'postgres://token_runtime@127.0.0.1:{pgport}/token_shard_fixture', TOKEN_STORE_BAO_ADDR=f'http://127.0.0.1:{baoport}', TOKEN_STORE_BAO_TOKEN_FILE=str(tokenfile))
-            def fixture_sql(index, statement):
-                connection = [psql, shard_psql][index]
-                verify_postgres(processes[0], connection, work/'pg')
-                return run(connection + ['-At', '-c', statement], capture_output=True, text=True).stdout
+            env.update(TOKEN_STORE_BAO_ADDR=f'http://127.0.0.1:{baoport}', TOKEN_STORE_BAO_TOKEN_FILE=str(tokenfile))
             preflight_contract(root, work, env, fixture_sql)
             run(['cargo', 'test', '-p', 'redact-token-store', '--', '--include-ignored', '--nocapture'], cwd=root, env=env)
             run(['cargo', 'test', '-p', 'redact-gateway', '--test', 'indexed_tokens', '--', '--include-ignored', '--nocapture'], cwd=root, env=env)

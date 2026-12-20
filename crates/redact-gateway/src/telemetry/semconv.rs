@@ -136,7 +136,7 @@ pub const REDACT_GATEWAY_TOKENMAP_OPERATIONS: &str = "redact.gateway.tokenmap.op
 /// Histogram of token map operation duration. Unit: `s`.
 pub const REDACT_GATEWAY_TOKENMAP_OPERATION_DURATION: &str =
     "redact.gateway.tokenmap.operation.duration";
-/// Counter of audit records dropped because the queue was full. Unit: `{record}`.
+/// Counter of audit records lost to queue or delivery failures. Unit: `{record}`.
 pub const REDACT_GATEWAY_AUDIT_RECORDS_DROPPED: &str = "redact.gateway.audit.records_dropped";
 
 /// Spec-advised explicit bucket boundaries for HTTP request duration histograms.

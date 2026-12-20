@@ -55,7 +55,7 @@ or
 x-api-key: key-one
 ```
 
-Subject id in audit/telemetry is `key:` plus the full SHA-256 hex of the key (never the key itself). Startup fails if mode is `api_key` with an empty key list.
+The subject is `key:` plus the full SHA-256 hex of the key. Shared `api_keys` all resolve to `default`. For multiple tenants, use [tenant key files and JetStream](jetstream.md#provisioning) instead. Each inbound key belongs to exactly one tenant. The Ledger record never contains a subject.
 
 ## OIDC mode
 
@@ -74,7 +74,7 @@ JWKS is cached and refreshed every `jwks_refresh_secs` (default 300). On a `kid`
 
 | Setting | Effect |
 |---------|--------|
-| `tenant_claim` | String claim → `AuthContext.tenant`. If unset, falls back to `tid`, then `tenant`, then `"default"`. |
+| `tenant_claim` | When configured, the claim must be a nonempty string and JetStream is required. Only if unset does the gateway try `tid`, then `tenant`, then `"default"`. |
 | `profile_claim` | String claim → preferred policy profile (wins over the profile header). |
 | `required_scopes` | Every listed scope must appear in `scope` / `scp`. |
 
@@ -102,9 +102,19 @@ auth:
 
 redaction:
   allow_profile_header: false
+
+audit:
+  export: ledger
+  ledger:
+    url: tls://nats.example.com:4222
+    tenants: [demo]
+    nkey_file: /run/secrets/redact.seed
 ```
 
+Apply these overrides to the YAML configuration above, after provisioning the tenant and workload identity:
+
 ```bash
+export CENSGATE_CONFIG_FILE=/etc/redact/gateway.yaml
 export CENSGATE_AUTH_MODE=oidc
 export CENSGATE_OIDC_ISSUER=https://keycloak.example.com/realms/production
 export CENSGATE_OIDC_AUDIENCE=redact-gateway
@@ -120,6 +130,9 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 ### Auth0-style example
+
+Layer these overrides onto a YAML file containing the [JetStream tenant map](jetstream.md#provisioning).
+Set `CENSGATE_CONFIG_FILE` to that file; tenant names must match the custom claim values.
 
 ```bash
 export CENSGATE_AUTH_MODE=oidc
@@ -144,4 +157,4 @@ Configure the API in Auth0 with that identifier as the audience, and mint access
 | `scopes` | JWT scopes |
 | `mode` | `"none"`, `"api_key"`, or `"oidc"` |
 
-Denied authentications emit an audit event `redact.gateway.auth_denied` and a `redact.gateway.authenticate` span with outcome `denied`.
+Denied authentications can emit `redact.gateway.auth_denied` to log sinks and a `redact.gateway.authenticate` span with outcome `denied`. They are not assigned to a Ledger tenant.

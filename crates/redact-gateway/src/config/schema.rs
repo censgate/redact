@@ -134,7 +134,7 @@ pub struct NerDocument {
 pub struct VaultDocument {
     /// Indexed target and explicit migration barrier; startup-only.
     pub indexed: Option<super::IndexedTokenSettings>,
-    /// `off`, `memory` or `vault_kv2`.
+    /// `off`, `memory`, `vault_kv2` or `postgres`.
     pub backend: Option<VaultBackend>,
     /// Base address of the KV v2 server.
     pub address: Option<String>,
@@ -168,6 +168,8 @@ pub struct AuthDocument {
     pub mode: Option<AuthMode>,
     /// Accepted static keys.
     pub api_keys: Option<Vec<String>>,
+    /// Inbound credential files keyed by ledger tenant.
+    pub tenant_key_files: Option<std::collections::BTreeMap<String, PathBuf>>,
     /// OIDC resource-server settings.
     pub oidc: Option<OidcDocument>,
 }
@@ -200,8 +202,10 @@ pub struct OidcDocument {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditDocument {
-    /// `off`, `stdout`, `file` or `otlp`.
+    /// `off`, `stdout`, `file`, `otlp` or `ledger`.
     pub export: Option<AuditExport>,
+    /// Workload-scoped JetStream connection and tenant allowlist.
+    pub ledger: Option<super::LedgerSettings>,
     /// Destination path for the `file` sink.
     pub file_path: Option<PathBuf>,
     /// Bounded queue capacity.
@@ -350,6 +354,12 @@ impl GatewayDocument {
 
         if let Some(auth) = self.auth {
             apply_opt(&mut config.auth.mode, auth.mode);
+            if let Some(files) = auth.tenant_key_files {
+                config.auth.tenant_key_files = files
+                    .into_iter()
+                    .map(|(tenant, path)| (tenant, resolve_path(base_dir, path)))
+                    .collect();
+            }
             if let Some(keys) = auth.api_keys {
                 config.auth.api_keys = keys.into_iter().filter(|k| !k.is_empty()).collect();
             }
@@ -386,6 +396,11 @@ impl GatewayDocument {
 
         if let Some(audit) = self.audit {
             apply_opt(&mut config.audit.export, audit.export);
+            if let Some(mut ledger) = audit.ledger {
+                ledger.nkey_file = ledger.nkey_file.map(|path| resolve_path(base_dir, path));
+                ledger.ca_file = ledger.ca_file.map(|path| resolve_path(base_dir, path));
+                config.audit.ledger = ledger;
+            }
             if let Some(path) = audit.file_path {
                 config.audit.file_path = Some(resolve_path(base_dir, path));
             }
@@ -509,6 +524,23 @@ telemetry:
         let mut config = ResolvedConfig::default();
         doc.apply(&mut config, None).unwrap();
         assert_eq!(config.vault.backend, VaultBackend::Off);
+    }
+
+    #[test]
+    fn postgres_indexed_defaults_to_no_legacy_writers() {
+        let yaml = format!(
+            "vault:\n  backend: postgres\n  indexed:\n    shard_ids: [main]\n    connection_env: [DATABASE_URL]\n    ownership: [{}]\n",
+            vec!["0"; 256].join(", ")
+        );
+        let doc = GatewayDocument::from_yaml(&yaml, "test").unwrap();
+        let mut config = ResolvedConfig::default();
+        doc.apply(&mut config, None).unwrap();
+        assert_eq!(config.vault.backend, VaultBackend::Postgres);
+        assert!(!config.vault.indexed.unwrap().legacy_writers_drained);
+        assert_eq!(
+            "postgres".parse::<VaultBackend>().unwrap(),
+            VaultBackend::Postgres
+        );
     }
 
     #[test]

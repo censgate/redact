@@ -83,6 +83,7 @@ async fn api_key_secret_never_leaks_into_context_or_debug() {
 async fn build_authenticator_none_is_allow_all() {
     let settings = AuthSettings {
         mode: AuthMode::None,
+        tenant_key_files: Default::default(),
         api_keys: vec![],
         oidc: OidcSettings::default(),
     };
@@ -482,6 +483,8 @@ mod oidc_tests {
         let auth = OidcAuthenticator::new(&settings).unwrap();
 
         let mut claims = base_claims(&mock.issuer());
+        let missing = mint(&rsa_private_pem_1(), "test-key-1", &claims);
+        assert!(auth.authenticate(&bearer_headers(&missing)).await.is_err());
         claims.tid = None;
         claims.tenant = Some("from-tenant-claim".to_string());
         claims.profile = Some("hipaa".to_string());
@@ -522,6 +525,7 @@ mod oidc_tests {
         let mock = spawn_mock_issuer(vec![jwk]).await;
         let settings = AuthSettings {
             mode: AuthMode::Oidc,
+            tenant_key_files: Default::default(),
             api_keys: vec![],
             oidc: oidc_settings(&mock.issuer()),
         };

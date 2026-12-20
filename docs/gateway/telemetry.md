@@ -50,7 +50,7 @@ Four words that sound interchangeable mean different things here. The gateway fo
 | `gen_ai` | Telemetry namespace | The attribute family for generative AI, for example `gen_ai.provider.name` and `gen_ai.operation.name`. The conventions scope this to generative models rather than machine learning inference generally, which is why the namespace is not called `inference`. | OpenTelemetry |
 | **provider** | Configuration and prose | The service the gateway sends inference requests to: a base URL, a credential, timeouts. This is the `provider:` config section and the value of `gen_ai.provider.name`. | Industry convention, matching the OTel attribute |
 | **inference** | Operation | The act of calling a model. The conventions express it as `gen_ai.operation.name` (`chat`, `embeddings`, `text_completion`) and in metric names such as `gen_ai.client.inference.tokens`. It is a verb-like word for what happens, not a name for where it happens. | OpenTelemetry |
-| **backend** | Storage | The token map storage backend only (`vault.backend`: `off`, `memory`, `vault_kv2`). Never the inference destination. | This gateway |
+| **backend** | Storage | The token map storage backend only (`vault.backend`: `off`, `memory`, `postgres`, `vault_kv2`). Never the inference destination. | This gateway |
 
 "Upstream" appears in prose as a direction ("forwarded upstream") and never as the name of a setting.
 
@@ -85,7 +85,7 @@ Streamed requests additionally set `gen_ai.request.stream` to `true`.
 
 Prefer stable HTTP conventions for production dashboards and alerts. Treat `gen_ai.*` as experimental enrichment: the token-usage metrics in particular are being restructured upstream, and `gen_ai.provider.name` itself replaced the now-deprecated `gen_ai.system`.
 
-Sources: the [GenAI attribute registry](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/registry/attributes/gen-ai.md) and the [OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/semconv/) (checked 2026-07-25).
+Sources: the [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai) and the [OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/semconv/).
 
 ## W3C propagation
 

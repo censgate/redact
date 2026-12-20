@@ -62,8 +62,8 @@ On Unix, the binary listens for `SIGHUP` and reloads configuration from the same
 | `server.metrics_endpoint` | Provider client settings (`provider.base_url`, `provider.api_key`, timeouts, `max_body_bytes`, `forward_client_authorization`, `name`) |
 | `telemetry.operations` | Pattern packs (`packs.paths`, `packs.disable_builtin`) |
 | `telemetry.genai_attributes` | All token map settings (`vault.*`, including the sealing key) |
-| `audit.include_entity_types` | All auth settings (`auth.mode`, `auth.api_keys`, `auth.oidc.*`) |
-| | Audit sink and queue (`audit.export`, `audit.file_path`, `audit.queue_capacity`) |
+| `audit.include_entity_types` | All auth settings (`auth.mode`, `auth.api_keys`, `auth.tenant_key_files`, `auth.oidc.*`) |
+| | Audit sink and queue (`audit.export`, `audit.ledger.*`, `audit.file_path`, `audit.queue_capacity`) |
 | | Telemetry span filter (`telemetry.filter`) |
 | | NER model load (`ner.model_path`, `ner.required`, `CENSGATE_NER_MODEL_PATH`, `CENSGATE_NER_REQUIRED`) |
 
@@ -101,7 +101,7 @@ packs:
   disable_builtin: false
 
 vault:                             # token map settings (name is historical)
-  backend: "off"                   # off | memory | vault_kv2  (quote "off")
+  backend: "off"                   # off | memory | postgres | vault_kv2  (quote "off")
   address: null                    # dedicated token-map service URL
   auth: token                      # token (local-dev) | kubernetes (HPA)
   token: null                      # static token; local-dev only
@@ -117,6 +117,7 @@ vault:                             # token map settings (name is historical)
 auth:
   mode: none                       # none | api_key | oidc
   api_keys: []
+  tenant_key_files: {}
   oidc:
     issuer: null
     audience: null                 # required for oidc unless allow_missing_audience
@@ -129,7 +130,8 @@ auth:
     allow_missing_audience: false  # unsafe opt-out
 
 audit:
-  export: "off"                    # off | stdout | file | otlp
+  export: "off"                    # off | stdout | file | otlp | ledger
+  ledger: {url: "", tenants: [], nkey_file: null, mesh_mtls: false, ca_file: null}
   file_path: null
   queue_capacity: 4096
   include_entity_types: true
@@ -201,7 +203,7 @@ Each setting has exactly one environment name under the `CENSGATE_` prefix. The 
 | `CENSGATE_NER_REQUIRED` | `false` | Fail startup if NER cannot load |
 | `CENSGATE_NER_SESSION_POOL` | `2` | ONNX session pool (cap 4) |
 | `CENSGATE_NER_INTRA_THREADS` | `1` | ORT intra-op threads per session (cap 8). `pool × intra ≈` pod CPUs |
-| `CENSGATE_VAULT_BACKEND` | `off` | Token map backend (`off`, `memory`, `vault_kv2`) |
+| `CENSGATE_VAULT_BACKEND` | `off` | Token map backend (`off`, `memory`, `postgres`, `vault_kv2`) |
 | `CENSGATE_VAULT_ADDR` / `VAULT_ADDR` / `BAO_ADDR` | unset | KV v2 address (dedicated token-map service) |
 | `CENSGATE_VAULT_AUTH` | `token` | `token` (local-dev) or `kubernetes` (HPA) |
 | `CENSGATE_VAULT_TOKEN` / `VAULT_TOKEN` / `BAO_TOKEN` | unset | Static KV token (local-dev only) |
@@ -226,6 +228,9 @@ Each setting has exactly one environment name under the `CENSGATE_` prefix. The 
 | `CENSGATE_OIDC_JWKS_REFRESH_SECS` | `300` | JWKS refresh |
 | `CENSGATE_OIDC_LEEWAY_SECS` | `60` | Clock skew |
 | `CENSGATE_AUDIT_EXPORT` | `off` | Audit sink |
+| `CENSGATE_LEDGER_URL` | unset | Broker URL; see [JetStream](jetstream.md) for required YAML tenant list |
+| `CENSGATE_LEDGER_NKEY_FILE` | unset | Read-only Redact workload user seed file |
+| `CENSGATE_LEDGER_CA_FILE` | unset | Optional broker CA file |
 | `CENSGATE_AUDIT_FILE` | unset | File sink path |
 | `CENSGATE_AUDIT_QUEUE_CAPACITY` | `4096` | Audit queue capacity |
 | `CENSGATE_TRACE_OPERATIONS` | `basic` | Operation span detail |
@@ -247,7 +252,9 @@ Telemetry **transport** (exporters, endpoints, protocol, sampling, resource attr
 | Refuse | `auth.mode = api_key` requires at least one key |
 | Refuse | `auth.mode = oidc` requires an issuer |
 | Refuse | `vault.backend = vault_kv2` requires an address |
+| Refuse | `postgres` needs [indexed routing](../../crates/redact-token-store/README.md#standalone-postgresql), auth, durable DEK and positive TTL. The writer-drain flag is only for indexed `vault_kv2` migration. |
 | Refuse | `audit.export = file` requires a path |
+| Refuse | Indexed storage, tenant key files or explicit OIDC tenant mapping without `audit.export: ledger` and provisioned tenants |
 | Refuse | `stream_holdback_bytes` must be greater than zero |
 | Refuse | `provider.forward_client_authorization` together with any auth mode other than `none` (the caller's `Authorization` header carries the gateway credential and would be forwarded to the provider) |
 | Refuse | Sealing key that is not valid base64, or that does not decode to exactly 32 bytes |

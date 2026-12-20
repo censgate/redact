@@ -29,6 +29,7 @@ def exercise(root, work, env, sql):
                    cwd=root, env=clean_env, check=True)
     config = {
         'auth': {'mode': 'api_key'},
+        'audit': {'export': 'ledger', 'ledger': {'url': 'nats://127.0.0.1:1', 'tenants': ['default']}},
         'ner': {'required': True, 'model_path': str(work / 'nonexistent-model')},
         'provider': {'base_url': 'http://127.0.0.1:1'},
         'vault': {'backend': 'vault_kv2', 'address': env['TOKEN_STORE_BAO_ADDR'],
@@ -56,6 +57,7 @@ def exercise(root, work, env, sql):
         sql(index, f"UPDATE redact_tokens_v1.configuration SET commitment='{calculated}',shard_id='{name}'")
     try:
         check(True)
+        check(False, {'CENSGATE_AUDIT_EXPORT': 'off'})
         check(False, {'CENSGATE_TOKEN_DEK': base64.b64encode(os.urandom(32)).decode()})
         check(False, {'TOKEN_STORE_PG_URL_2': 'postgres://127.0.0.1:1/unavailable'})
         config['vault']['indexed']['ownership'][0] = 1

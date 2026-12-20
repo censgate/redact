@@ -17,9 +17,21 @@ static X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 /// One accepted key, stored only as a digest and a non-secret subject id.
 #[derive(Clone)]
 struct KeyRecord {
+    tenant: String,
     digest: [u8; 32],
     /// Full SHA-256 digest hex, prefixed with `key:` (collision-resistant).
     subject: String,
+}
+
+impl KeyRecord {
+    fn new(tenant: &str, key: &str) -> Self {
+        let digest = Sha256::digest(key.as_bytes()).into();
+        Self {
+            tenant: tenant.into(),
+            digest,
+            subject: format!("key:{}", hex::encode(digest)),
+        }
+    }
 }
 
 impl std::fmt::Debug for KeyRecord {
@@ -60,19 +72,36 @@ impl ApiKeyAuthenticator {
     pub fn new(api_keys: &[String]) -> Self {
         let keys = api_keys
             .iter()
-            .map(|key| {
-                let digest = Sha256::digest(key.as_bytes());
-                let mut arr = [0u8; 32];
-                arr.copy_from_slice(&digest);
-                // Full digest hex so distinct keys never collide as subjects.
-                let subject = format!("key:{}", hex_digest(&arr));
-                KeyRecord {
-                    digest: arr,
-                    subject,
-                }
-            })
+            .map(|key| KeyRecord::new("default", key))
             .collect();
         Self { keys }
+    }
+
+    pub(super) async fn from_settings(settings: &super::AuthSettings) -> Result<Self, AuthError> {
+        let mut auth = Self::new(&settings.api_keys);
+        let mut seen = std::collections::HashSet::new();
+        for (tenant, path) in &settings.tenant_key_files {
+            let contents = tokio::fs::read_to_string(path)
+                .await
+                .map_err(|_| AuthError::Unavailable("cannot read tenant key file".into()))?;
+            if contents.trim().is_empty() || !settings.api_keys.is_empty() {
+                return Err(AuthError::Unavailable(
+                    "empty tenant credentials or shared keys configured".into(),
+                ));
+            }
+            for key in contents
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+            {
+                let record = KeyRecord::new(tenant, key);
+                if !seen.insert(record.digest) {
+                    return Err(AuthError::Unavailable("duplicate tenant API key".into()));
+                }
+                auth.keys.push(record);
+            }
+        }
+        Ok(auth)
     }
 
     fn presented_credential<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
@@ -99,21 +128,21 @@ impl Authenticator for ApiKeyAuthenticator {
             .ok_or(AuthError::Missing)?;
 
         let presented_digest = Sha256::digest(presented.as_bytes());
-        let mut matched_subject: Option<&str> = None;
+        let mut matched = None;
 
         // Always scan every configured digest so match index does not leak via
         // early return timing.
         for record in &self.keys {
             let eq = record.digest.ct_eq(presented_digest.as_ref());
             if bool::from(eq) {
-                matched_subject = Some(&record.subject);
+                matched = Some(record);
             }
         }
 
-        match matched_subject {
-            Some(subject) => Ok(AuthContext {
-                subject: Some(subject.to_string()),
-                tenant: "default".to_string(),
+        match matched {
+            Some(record) => Ok(AuthContext {
+                subject: Some(record.subject.clone()),
+                tenant: record.tenant.clone(),
                 profile: None,
                 scopes: Vec::new(),
                 mode: "api_key",
@@ -121,16 +150,6 @@ impl Authenticator for ApiKeyAuthenticator {
             None => Err(AuthError::Invalid("api key not recognized".to_string())),
         }
     }
-}
-
-fn hex_digest(digest: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &byte in digest {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0xf) as usize] as char);
-    }
-    out
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ fn default_language() -> String {
 /// Response from analyze endpoint
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalyzeResponse {
-    /// Original text (if requested)
+    /// Reserved for library callers; the HTTP handler omits this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_text: Option<String>,
 

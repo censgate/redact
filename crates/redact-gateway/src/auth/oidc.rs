@@ -294,7 +294,7 @@ impl OidcAuthenticator {
                 AuthError::Invalid("token is missing a non-empty subject (sub) claim".to_string())
             })?;
 
-        let tenant = self.resolve_tenant(&claims);
+        let tenant = self.resolve_tenant(&claims)?;
         let profile = self.resolve_profile(&claims);
 
         debug!(subject = %subject, tenant = %tenant, "oidc authentication succeeded");
@@ -308,19 +308,15 @@ impl OidcAuthenticator {
         })
     }
 
-    fn resolve_tenant(&self, claims: &TokenClaims) -> String {
+    fn resolve_tenant(&self, claims: &TokenClaims) -> Result<String, AuthError> {
         if let Some(name) = &self.tenant_claim {
-            if let Some(value) = string_claim(&claims.extra, name) {
-                return value;
-            }
+            return string_claim(&claims.extra, name)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| AuthError::Invalid("required tenant claim missing".into()));
         }
-        if let Some(value) = string_claim(&claims.extra, "tid") {
-            return value;
-        }
-        if let Some(value) = string_claim(&claims.extra, "tenant") {
-            return value;
-        }
-        "default".to_string()
+        Ok(string_claim(&claims.extra, "tid")
+            .or_else(|| string_claim(&claims.extra, "tenant"))
+            .unwrap_or_else(|| "default".to_string()))
     }
 
     fn resolve_profile(&self, claims: &TokenClaims) -> Option<String> {

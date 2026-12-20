@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/redact-verify"
-description = "Independent offline verifier for Censgate ledger evidence packs (no redact-core)"
+description = "Offline ledger-pack and detached control-attestation verifier (no redact-core)"
 keywords = ["attestation", "ledger", "merkle", "privacy", "cli"]
 categories = ["command-line-utilities", "cryptography"]
 
@@ -25,8 +25,10 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 base64 = "0.23"
 clap = { workspace = true }
+chrono.workspace = true
 ed25519-dalek = { version = "3.0", features = ["pkcs8"] }
 hex = "0.4"
+libc = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

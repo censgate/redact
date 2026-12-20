@@ -23,10 +23,11 @@ use axum::{Extension, Json, Router};
 use redact_core::AnalyzerEngine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 use tracing::{debug, warn, Instrument};
 use uuid::Uuid;
 
-use crate::audit::{AuditContext, AuditDispatcher, AuditEvent, AuditOutcome};
+use crate::audit::{ledger, AuditContext, AuditDispatcher, AuditEvent, AuditOutcome};
 use crate::auth::{AuthContext, Authenticator};
 use crate::config::{ConfigHandle, ResolvedConfig, StreamMode};
 use crate::error::GatewayError;
@@ -50,6 +51,10 @@ pub struct AppState {
     pub config: ConfigHandle,
     /// Detection engine shared by every request.
     pub engine: Arc<AnalyzerEngine>,
+    /// Standalone redaction compute slots, sized to available parallelism.
+    pub redact_compute: Arc<tokio::sync::Semaphore>,
+    /// Running and queued standalone redactions, limited to compute slots plus 64.
+    pub redact_admission: Arc<tokio::sync::Semaphore>,
     /// Inference provider client.
     pub provider: ProviderClient,
     /// Key used to seal reversible token mappings.
@@ -81,16 +86,26 @@ pub fn create_router(state: AppState) -> Router {
         .route("/metrics", get(metrics))
         .with_state(state.clone());
 
-    let protected = Router::new()
+    let inference = Router::new()
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/completions", post(completions))
         .route("/v1/embeddings", post(embeddings))
-        .route("/v1/models", get(models))
+        .route("/v1/models", get(models));
+
+    let mut privacy = Router::new()
         .route("/v1/redact", post(redact_endpoint))
         .route("/v1/restore", post(restore_endpoint))
         .route("/v1/vault/context", delete(erase_vault_context))
         .route("/v1/vault/context/verify", post(verify_vault_context))
-        .route("/v1/credentials/predecessors", post(register_predecessors))
+        .route("/v1/credentials/predecessors", post(register_predecessors));
+    let config = state.config();
+    if config.audit.ledger.tenants.len() > 1 {
+        let limits = Arc::new(PrivacyLimits::new(&config));
+        privacy = privacy.route_layer(from_fn_with_state(limits, admit_privacy));
+    }
+
+    let protected = inference
+        .merge(privacy)
         .route("/v1/compliance/status", get(compliance_status))
         .route("/v1/compliance/check", post(compliance_check))
         .layer(from_fn_with_state(state.clone(), authenticate))
@@ -99,6 +114,42 @@ pub fn create_router(state: AppState) -> Router {
     public
         .merge(protected)
         .layer(from_fn_with_state(state, observe))
+}
+
+struct PrivacyLimits {
+    total: Semaphore,
+    tenants: HashMap<String, Semaphore>,
+}
+
+impl PrivacyLimits {
+    fn new(config: &ResolvedConfig) -> Self {
+        const TOTAL: usize = 64;
+        let tenants = &config.audit.ledger.tenants;
+        let per_tenant = (TOTAL / tenants.len().max(1)).max(4);
+        Self {
+            total: Semaphore::new(TOTAL),
+            tenants: tenants
+                .iter()
+                .map(|name| (name.clone(), Semaphore::new(per_tenant)))
+                .collect(),
+        }
+    }
+}
+
+async fn admit_privacy(
+    State(limits): State<Arc<PrivacyLimits>>,
+    Extension(auth): Extension<AuthContext>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(tenant) = limits.tenants.get(&auth.tenant) else {
+        return GatewayError::Forbidden("tenant is not provisioned".into()).into_response();
+    };
+    let (Ok(_tenant), Ok(_total)) = (tenant.try_acquire(), limits.total.try_acquire()) else {
+        return GatewayError::DependencyUnavailable("privacy operation capacity reached".into())
+            .into_response();
+    };
+    next.run(request).await
 }
 
 /// Record OpenTelemetry server spans and metrics for every request.
@@ -138,11 +189,6 @@ async fn observe(State(state): State<AppState>, request: Request, next: Next) ->
     );
     metrics.http_server_active_add(-1, &method, &scheme);
 
-    let dropped = state.audit.dropped();
-    if dropped > 0 {
-        metrics.record_audit_dropped(dropped);
-    }
-
     response
 }
 
@@ -154,8 +200,34 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
 
     match state.auth.authenticate(request.headers()).await {
         Ok(context) => {
+            if config.audit.export == crate::config::AuditExport::Ledger
+                && !config.audit.ledger.tenants.contains(&context.tenant)
+            {
+                if let Some(span) = &span {
+                    spans::finish_authenticate(span, "denied", Some("forbidden"));
+                }
+                return GatewayError::Forbidden("tenant is not provisioned".into()).into_response();
+            }
             if let Some(span) = &span {
                 spans::finish_authenticate(span, "allowed", None);
+            }
+            if config.audit.export == crate::config::AuditExport::Ledger {
+                let action = request
+                    .extensions()
+                    .get::<MatchedPath>()
+                    .map_or("unknown", |path| path.as_str())
+                    .trim_start_matches("/v1/")
+                    .replace('/', ".");
+                let tenant = context.tenant.clone();
+                request.extensions_mut().insert(context);
+                return ledger::process(
+                    &state.audit,
+                    tenant,
+                    action,
+                    config.audit.include_entity_types,
+                    next.run(request),
+                )
+                .await;
             }
             request.extensions_mut().insert(context);
             next.run(request).await
@@ -164,6 +236,9 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             let error: GatewayError = err.into();
             if let Some(span) = &span {
                 spans::finish_authenticate(span, "denied", Some(error.telemetry_error_type()));
+            }
+            if config.audit.export == crate::config::AuditExport::Ledger {
+                return error.into_response();
             }
             state.audit.emit(AuditEvent::from_outcome(
                 &RedactionOutcome::default(),
@@ -606,6 +681,7 @@ fn redact_request_payload(
     let metrics = state.telemetry.metrics();
     metrics.record_redaction_outcome(&outcome, &scope.profile.name);
     metrics.record_policy_decision(&scope.profile.name, decision);
+    ledger::request_outcome(&outcome);
 
     result.map_err(redaction_error)?;
     Ok(outcome)
@@ -845,6 +921,7 @@ async fn call_provider(
 
     match result {
         Ok(response) => {
+            ledger::provider_status(response.status);
             if let Some(span) = &span {
                 spans::finish_provider_chat(
                     span,
@@ -938,6 +1015,7 @@ async fn stream_chat(
         .await
     {
         Ok(response) => {
+            ledger::provider_status(response.status);
             if let Some(span) = &provider_span {
                 spans::finish_provider_chat(
                     span,
@@ -1116,6 +1194,7 @@ async fn stream_chat_incremental(
             return Err(GatewayError::Provider(err.to_string()));
         }
     };
+    ledger::provider_status(status);
     if let Some(span) = &provider_span {
         spans::finish_provider_chat(
             span,
@@ -1309,11 +1388,14 @@ async fn models(State(state): State<AppState>, headers: HeaderMap) -> Response {
         .get_json("/v1/models", forwarded_auth.as_deref(), &provider_headers)
         .await
     {
-        Ok(upstream) => (
-            StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::BAD_GATEWAY),
-            Json(upstream.body),
-        )
-            .into_response(),
+        Ok(upstream) => {
+            ledger::provider_status(upstream.status);
+            (
+                StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                Json(upstream.body),
+            )
+                .into_response()
+        }
         Err(err) => GatewayError::Provider(err.to_string()).into_response(),
     }
 }
@@ -1441,7 +1523,7 @@ async fn redact_endpoint(
         // continue the counter instead of reminting `[ENTITY_1]` and clobbering.
         // Re-read on every attempt: a merge conflict means a concurrent request
         // persisted labels this snapshot did not have.
-        let mut session = if state.tokens.indexed().is_some() {
+        let session = if state.tokens.indexed().is_some() {
             if auth.subject.is_none() || auth.mode == "none" {
                 return GatewayError::Forbidden(
                     "indexed token storage requires authentication".into(),
@@ -1495,13 +1577,11 @@ async fn redact_endpoint(
         } else {
             TokenSession::new(session_id.clone(), &auth.tenant, state.dek.clone())
         };
-        let mut ctx = RedactionContext::with_session(&state.engine, &profile, &mut session)
-            .with_trace_level(level);
-        let text = match ctx.redact(&request.text) {
-            Ok(text) => text,
-            Err(err) => return redaction_error(err).into_response(),
-        };
-        let outcome = ctx.finish();
+        let (text, outcome, mut session) =
+            match redact_scalar_compute(&state, &profile, &request.text, session, level).await {
+                Ok(result) => result,
+                Err(err) => return err.into_response(),
+            };
 
         let minted = session.take_new_mappings();
         if let Some(indexed) = state.tokens.indexed() {
@@ -1584,6 +1664,7 @@ async fn redact_endpoint(
         .metrics()
         .record_redaction_outcome(&outcome, &profile.name);
 
+    ledger::request_outcome(&outcome);
     Json(RedactResponse {
         content_sha256: content_digest(&text),
         text,
@@ -1593,6 +1674,46 @@ async fn redact_endpoint(
         outcome,
     })
     .into_response()
+}
+
+async fn redact_scalar_compute(
+    state: &AppState,
+    profile: &Arc<Profile>,
+    text: &str,
+    mut session: TokenSession,
+    level: crate::config::TraceLevel,
+) -> Result<(String, RedactionOutcome, TokenSession), GatewayError> {
+    let admission = state
+        .redact_admission
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| GatewayError::DependencyUnavailable("redaction capacity exhausted".into()))?;
+    let permit = tokio::time::timeout(
+        Duration::from_secs(5),
+        state.redact_compute.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| GatewayError::DependencyUnavailable("redaction capacity timed out".into()))?
+    .map_err(|_| GatewayError::DependencyUnavailable("redaction capacity unavailable".into()))?;
+
+    let engine = state.engine.clone();
+    let profile = Arc::clone(profile);
+    let text = text.to_owned();
+    let span = tracing::Span::current();
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    tokio::task::spawn_blocking(move || {
+        let _admission = admission;
+        let _permit = permit;
+        let _subscriber = tracing::dispatcher::set_default(&dispatch);
+        let _entered = span.enter();
+        let mut ctx =
+            RedactionContext::with_session(&engine, &profile, &mut session).with_trace_level(level);
+        let text = ctx.redact(&text).map_err(redaction_error)?;
+        let outcome = ctx.finish();
+        Ok((text, outcome, session))
+    })
+    .await
+    .map_err(|_| GatewayError::Internal("redaction worker failed".into()))?
 }
 
 /// Request body for `/v1/restore`.
@@ -2029,6 +2150,7 @@ async fn compliance_check(
         Err(err) => return redaction_error(err).into_response(),
     };
 
+    ledger::request_outcome(&outcome);
     Json(json!({
         "profile": profile.name,
         "allowed": !outcome.is_blocked(),
@@ -2131,6 +2253,32 @@ mod tests {
     use super::*;
     use crate::auth::AuthContext;
     use crate::config::ResolvedConfig;
+
+    #[tokio::test]
+    async fn one_tenant_cannot_exhaust_anothers_privacy_slots() {
+        use tower::ServiceExt;
+        let mut config = ResolvedConfig::default();
+        config.audit.ledger.tenants = ["alpha".into(), "beta".into()].into();
+        let limits = Arc::new(PrivacyLimits::new(&config));
+        let _busy = limits.tenants["alpha"].try_acquire_many(32).unwrap();
+        let router = Router::new()
+            .route("/", get(|| async { StatusCode::OK }))
+            .route_layer(from_fn_with_state(limits.clone(), admit_privacy));
+        for (tenant, status) in [
+            ("alpha", StatusCode::SERVICE_UNAVAILABLE),
+            ("beta", StatusCode::OK),
+        ] {
+            let mut request = Request::new(axum::body::Body::empty());
+            let mut auth = AuthContext::anonymous();
+            auth.tenant = tenant.to_owned();
+            request.extensions_mut().insert(auth);
+            assert_eq!(
+                router.clone().oneshot(request).await.unwrap().status(),
+                status
+            );
+        }
+        assert_eq!(limits.total.available_permits(), 64);
+    }
 
     #[test]
     fn credential_profile_wins_over_request_profile() {

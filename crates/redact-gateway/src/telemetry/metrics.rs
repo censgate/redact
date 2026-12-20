@@ -72,7 +72,7 @@ impl Metrics {
                 .build(),
             audit_dropped: meter
                 .u64_counter(semconv::REDACT_GATEWAY_AUDIT_RECORDS_DROPPED)
-                .with_description("Audit records dropped because the dispatch queue was full")
+                .with_description("Audit records lost to queue or delivery failures")
                 .with_unit("{record}")
                 .build(),
         }

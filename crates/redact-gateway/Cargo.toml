@@ -53,6 +53,10 @@ rand = { workspace = true }
 regex = { workspace = true }
 arc-swap = "1.7"
 async-trait = "0.1"
+async-nats = { version = "0.50", default-features = false, features = ["jetstream", "nkeys", "aws-lc-rs", "server_2_10"] }
+minicbor = { version = "2", features = ["std"] }
+nkeys = "0.4"
+hex = "0.4"
 base64 = "0.23"
 bytes = "1"
 serde_norway = "0.9"
@@ -75,6 +79,7 @@ jsonwebtoken = { version = "12", optional = true, features = ["aws_lc_rs"] }
 vaultrs = { version = "0.8", optional = true }
 
 [dev-dependencies]
+minicbor = { version = "2", features = ["half"] }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1"
