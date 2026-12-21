@@ -217,6 +217,13 @@ impl Vault {
             .to_hex()
             .to_string()
     }
+    /// Bind a new generation to PostgreSQL lineage, distinct from KV migration.
+    pub fn greenfield_commitment(key: &[u8; 32], routing: &[u8]) -> String {
+        let config_key = blake3::derive_key("censgate.token-store.v1.postgres.configuration", key);
+        blake3::keyed_hash(&config_key, routing)
+            .to_hex()
+            .to_string()
+    }
     /// Construct a bounded service facade. Reject zero capacity/time budgets.
     pub fn new(
         store: Arc<dyn TokenStore>,

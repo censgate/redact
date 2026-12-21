@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redact-postgres
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: redact-postgres}
+  template:
+    metadata:
+      labels: {app: redact-postgres}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: gateway
+          image: ghcr.io/censgate/redact-gateway:REPLACE_WITH_RELEASE
+          args: ["--config", "/etc/redact/gateway.yaml"]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /livez, port: http}
+            initialDelaySeconds: 60
+          env:
+            - name: CENSGATE_DEFAULT_PROFILE
+              value: reversible
+            - name: CENSGATE_TOKEN_DEK
+              valueFrom:
+                secretKeyRef: {name: redact-runtime, key: dek}
+            - name: CENSGATE_API_KEYS
+              valueFrom:
+                secretKeyRef: {name: redact-runtime, key: api-keys}
+            - name: TOKEN_DB_URL
+              valueFrom:
+                secretKeyRef: {name: redact-runtime, key: database-url}
+          volumeMounts:
+            - {name: config, mountPath: /etc/redact, readOnly: true}
+            - {name: credentials, mountPath: /run/redact, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: redact-postgres}
+        - name: credentials
+          secret:
+            secretName: redact-runtime
+            items:
+              - {key: user.seed, path: user.seed}
+              - {key: ca.crt, path: ca.crt}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redact-postgres
+spec:
+  selector: {app: redact-postgres}
+  ports:
+    - {name: http, port: 8080, targetPort: http}

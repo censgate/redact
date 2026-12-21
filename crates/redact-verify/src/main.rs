@@ -1,5 +1,6 @@
-//! `redact-verify`: offline verifier for Censgate ledger evidence packs.
+//! Offline verification of legacy evidence packs and signed operator statements.
 
+mod control;
 mod evaluate;
 mod leaves;
 mod merkle;
@@ -21,20 +22,30 @@ use std::process::ExitCode;
 #[derive(Parser, Debug)]
 #[command(
     name = "redact-verify",
-    about = "Independent ledger evidence-pack verifier"
+    about = "Offline verifier for ledger packs and operator attestations",
+    subcommand_negates_reqs = true,
+    args_conflicts_with_subcommands = true
 )]
 struct Args {
-    /// Path to a pack envelope JSON
-    #[arg(long)]
-    pack: PathBuf,
-    /// Ed25519 public key (hex or PEM) for body_signature
-    #[arg(long)]
-    pubkey: PathBuf,
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// Path to a legacy JSON pack envelope
+    #[arg(long, required = true)]
+    pack: Option<PathBuf>,
+    /// File with the builder's 32-byte Ed25519 public key in hex
+    #[arg(long, required = true)]
+    pubkey: Option<PathBuf>,
     /// Accepted and unused. Does not dial the network. Never required for a pass.
     #[arg(long, default_value_t = false)]
     online: bool,
     #[arg(long, default_value = "text")]
     format: String,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Verify a detached operator signature and its local evidence hashes
+    Attestation(control::Args),
 }
 
 fn main() -> ExitCode {
@@ -49,10 +60,14 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let args = Args::parse();
+    if let Some(Command::Attestation(attestation)) = args.command {
+        return control::run(&attestation);
+    }
     if args.online {
         eprintln!("--online is optional and is not used for the offline verdict");
     }
-    let raw = fs::read(&args.pack).with_context(|| format!("read {}", args.pack.display()))?;
+    let pack = args.pack.context("missing --pack")?;
+    let raw = fs::read(&pack).with_context(|| format!("read {}", pack.display()))?;
     let env: Envelope = serde_json::from_slice(&raw).context("envelope json")?;
     if env.pack_id.is_empty() || env.body.is_empty() {
         bail!("missing pack_id or body");
@@ -83,7 +98,8 @@ fn run() -> Result<ExitCode> {
         "fail"
     };
 
-    let pubkey_raw = fs::read_to_string(&args.pubkey).context("pubkey")?;
+    let pubkey_raw =
+        fs::read_to_string(args.pubkey.context("missing --pubkey")?).context("pubkey")?;
     let builder_ok = verify_body_sig(&env, &pubkey_raw, &recomputed);
     let body_sig_status = if builder_ok { "pass" } else { "fail" };
 

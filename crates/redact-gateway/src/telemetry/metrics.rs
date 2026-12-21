@@ -26,6 +26,7 @@ pub struct Metrics {
     tokenmap_operations: Counter<u64>,
     tokenmap_duration: Histogram<f64>,
     audit_dropped: Counter<u64>,
+    audit_acknowledged: Counter<u64>,
 }
 
 impl Metrics {
@@ -72,7 +73,12 @@ impl Metrics {
                 .build(),
             audit_dropped: meter
                 .u64_counter(semconv::REDACT_GATEWAY_AUDIT_RECORDS_DROPPED)
-                .with_description("Audit records dropped because the dispatch queue was full")
+                .with_description("Audit records lost to queue or delivery failures")
+                .with_unit("{record}")
+                .build(),
+            audit_acknowledged: meter
+                .u64_counter(semconv::REDACT_GATEWAY_AUDIT_RECORDS_ACKNOWLEDGED)
+                .with_description("Audit records acknowledged by JetStream")
                 .with_unit("{record}")
                 .build(),
         }
@@ -204,5 +210,9 @@ impl Metrics {
     /// Increment the audit drop counter.
     pub fn record_audit_dropped(&self, count: u64) {
         self.audit_dropped.add(count, &[]);
+    }
+
+    pub(crate) fn record_audit_acknowledged(&self) {
+        self.audit_acknowledged.add(1, &[]);
     }
 }

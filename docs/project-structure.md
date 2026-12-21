@@ -3,13 +3,14 @@
 ```
 redact/
 ├── crates/
-│   ├── redact-gateway/   # OpenAI-compatible privacy gateway (crates.io: redact-gateway)
+│   ├── redact-gateway/   # Privacy operations, inference proxy and Redact audit publisher
+│   ├── redact-token-store/ # Indexed reversible token storage
 │   ├── redact-core/      # Detection and anonymization engine
 │   ├── redact-ner/       # ONNX NER integration (optional engine add-on)
 │   ├── redact-api/       # REST API service (Axum) over the same engine
 │   ├── redact-cli/       # Command-line tool (`redact`)
 │   ├── redact-scan/      # Read-only Postgres PII discovery scanner
-│   ├── redact-verify/    # Offline ledger evidence-pack verifier (no redact-core)
+│   ├── redact-verify/    # Offline legacy pack and operator attestation verifier (no redact-core)
 │   └── redact-wasm/      # WebAssembly bindings (pattern engine)
 ├── docs/
 │   ├── README.md         # Documentation index

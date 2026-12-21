@@ -131,6 +131,12 @@ pub const OIDC_LEEWAY_SECS: &str = "CENSGATE_OIDC_LEEWAY_SECS";
 pub const OIDC_ALLOW_MISSING_AUDIENCE: &str = "CENSGATE_OIDC_ALLOW_MISSING_AUDIENCE";
 /// Audit sink selection.
 pub const AUDIT_EXPORT: &str = "CENSGATE_AUDIT_EXPORT";
+/// Ledger NATS endpoint.
+pub const LEDGER_URL: &str = "CENSGATE_LEDGER_URL";
+/// NATS root certificate path.
+pub const LEDGER_CA_FILE: &str = "CENSGATE_LEDGER_CA_FILE";
+/// Workload NATS user seed path.
+pub const LEDGER_NKEY_FILE: &str = "CENSGATE_LEDGER_NKEY_FILE";
 /// Audit file path for the `file` sink.
 pub const AUDIT_FILE: &str = "CENSGATE_AUDIT_FILE";
 /// Bounded audit queue capacity.
@@ -307,32 +313,34 @@ pub fn overlay_env(config: &mut ResolvedConfig) -> Result<(), ConfigError> {
     if let Some(value) = first(&[VAULT_BACKEND]) {
         config.vault.backend = VaultBackend::from_str(&value)?;
     }
-    if let Some(value) = first(&[VAULT_ADDR, "VAULT_ADDR", "BAO_ADDR"]) {
-        config.vault.address = Some(value);
-    }
-    if let Some(value) = first(&[VAULT_TOKEN, "VAULT_TOKEN", "BAO_TOKEN"]) {
-        config.vault.token = Some(value);
-    }
-    if let Some(value) = first(&[VAULT_AUTH]) {
-        config.vault.auth = VaultAuthMethod::from_str(&value)?;
-    }
-    if let Some(value) = first(&[VAULT_K8S_ROLE]) {
-        config.vault.kubernetes_role = Some(value);
-    }
-    if let Some(value) = first(&[VAULT_K8S_MOUNT]) {
-        config.vault.kubernetes_mount = value;
-    }
-    if let Some(value) = first(&[VAULT_JWT_PATH]) {
-        config.vault.jwt_path = PathBuf::from(value);
-    }
-    if let Some(value) = first(&[VAULT_MOUNT]) {
-        config.vault.mount = value;
-    }
-    if let Some(value) = first(&[VAULT_PATH_PREFIX]) {
-        config.vault.path_prefix = value;
-    }
-    if let Some(value) = first(&[VAULT_NAMESPACE, "VAULT_NAMESPACE"]) {
-        config.vault.namespace = Some(value);
+    if config.vault.backend != VaultBackend::Postgres {
+        if let Some(value) = first(&[VAULT_ADDR, "VAULT_ADDR", "BAO_ADDR"]) {
+            config.vault.address = Some(value);
+        }
+        if let Some(value) = first(&[VAULT_TOKEN, "VAULT_TOKEN", "BAO_TOKEN"]) {
+            config.vault.token = Some(value);
+        }
+        if let Some(value) = first(&[VAULT_AUTH]) {
+            config.vault.auth = VaultAuthMethod::from_str(&value)?;
+        }
+        if let Some(value) = first(&[VAULT_K8S_ROLE]) {
+            config.vault.kubernetes_role = Some(value);
+        }
+        if let Some(value) = first(&[VAULT_K8S_MOUNT]) {
+            config.vault.kubernetes_mount = value;
+        }
+        if let Some(value) = first(&[VAULT_JWT_PATH]) {
+            config.vault.jwt_path = PathBuf::from(value);
+        }
+        if let Some(value) = first(&[VAULT_MOUNT]) {
+            config.vault.mount = value;
+        }
+        if let Some(value) = first(&[VAULT_PATH_PREFIX]) {
+            config.vault.path_prefix = value;
+        }
+        if let Some(value) = first(&[VAULT_NAMESPACE, "VAULT_NAMESPACE"]) {
+            config.vault.namespace = Some(value);
+        }
     }
     if let Some(value) = first(&[TOKEN_TTL_SECS]) {
         config.vault.ttl_secs = parse(TOKEN_TTL_SECS, &value)?;
@@ -381,6 +389,15 @@ pub fn overlay_env(config: &mut ResolvedConfig) -> Result<(), ConfigError> {
 
     if let Some(value) = first(&[AUDIT_EXPORT]) {
         config.audit.export = AuditExport::from_str(&value)?;
+    }
+    if let Some(value) = first(&[LEDGER_URL]) {
+        config.audit.ledger.url = value;
+    }
+    if let Some(value) = first(&[LEDGER_CA_FILE]) {
+        config.audit.ledger.ca_file = Some(value.into());
+    }
+    if let Some(value) = first(&[LEDGER_NKEY_FILE]) {
+        config.audit.ledger.nkey_file = Some(value.into());
     }
     if let Some(value) = first(&[AUDIT_FILE]) {
         config.audit.file_path = Some(PathBuf::from(value));

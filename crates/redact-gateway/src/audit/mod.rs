@@ -2,13 +2,14 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
-//! Audit emission as an OpenTelemetry Logs concern.
+//! Bounded audit dispatch to structured logs or JetStream.
 //!
 //! The gateway only **emits** audit records. Durable, immutable or WORM
 //! retention is the operator's sink responsibility (for example an
 //! OpenTelemetry Collector pipeline writing to object storage). This module
 //! does not implement a database.
 
+pub(crate) mod ledger;
 pub mod sinks;
 
 use std::collections::BTreeMap;
@@ -19,6 +20,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -252,16 +255,39 @@ pub trait AuditSink: Send + Sync + Debug {
     }
 }
 
+type Reply = tokio::sync::oneshot::Sender<Result<(), AuditError>>;
+
 enum DispatchMsg {
     Event(Box<AuditEvent>),
-    Flush(tokio::sync::oneshot::Sender<Result<(), AuditError>>),
-    Shutdown,
+    Flush(Reply),
+    Shutdown(Reply),
 }
 
-/// Non-blocking audit dispatcher with a bounded queue and background worker.
+struct Losses {
+    count: AtomicU64,
+    metrics: Option<crate::telemetry::Metrics>,
+}
+
+impl Losses {
+    fn record(&self) -> u64 {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_audit_dropped(1);
+        }
+        self.count.fetch_add(1, Ordering::Relaxed) + 1
+    }
+}
+
+type Queue = mpsc::Sender<DispatchMsg>;
+
+enum Queues {
+    Shared(Queue),
+    Ledger(BTreeMap<String, Queue>),
+}
+
+/// Non-blocking audit dispatcher with bounded, tenant-isolated ledger queues.
 pub struct AuditDispatcher {
-    tx: mpsc::Sender<DispatchMsg>,
-    dropped: Arc<AtomicU64>,
+    queues: Queues,
+    dropped: Arc<Losses>,
     include_entity_types: bool,
     sink_name: &'static str,
 }
@@ -280,11 +306,33 @@ impl AuditDispatcher {
     ///
     /// On a full queue the record is dropped, the drop counter is incremented,
     /// and a rate-limited warning is logged.
-    pub fn emit(&self, event: AuditEvent) {
-        match self.tx.try_send(DispatchMsg::Event(Box::new(event))) {
+    pub fn emit(&self, mut event: AuditEvent) {
+        if matches!(self.queues, Queues::Ledger(_)) {
+            if ledger::capture_stage(&event) {
+                return;
+            }
+            if !self.include_entity_types {
+                event.entity_types.clear();
+            }
+        }
+        self.enqueue(event);
+    }
+
+    fn enqueue(&self, event: AuditEvent) {
+        let queue = match &self.queues {
+            Queues::Shared(queue) => queue,
+            Queues::Ledger(queues) => {
+                let Some(queue) = queues.get(&event.tenant) else {
+                    self.dropped.record();
+                    return;
+                };
+                queue
+            }
+        };
+        match queue.try_send(DispatchMsg::Event(Box::new(event))) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => {
-                let n = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                let n = self.dropped.record();
                 // Rate-limit: warn on the first drop and every 100 thereafter.
                 if n == 1 || n.is_multiple_of(100) {
                     tracing::warn!(
@@ -295,7 +343,7 @@ impl AuditDispatcher {
                 }
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                let n = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                let n = self.dropped.record();
                 if n == 1 || n.is_multiple_of(100) {
                     tracing::warn!(
                         dropped = n,
@@ -307,9 +355,9 @@ impl AuditDispatcher {
         }
     }
 
-    /// Number of records dropped because the queue was full or closed.
+    /// Number of queue drops and records that exhausted delivery attempts.
     pub fn dropped(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
+        self.dropped.count.load(Ordering::Relaxed)
     }
 
     /// Whether entity types are included in emitted JSON / attributes.
@@ -319,18 +367,32 @@ impl AuditDispatcher {
 
     /// Ask the worker to flush the sink.
     pub async fn flush(&self) -> Result<(), AuditError> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.tx
-            .send(DispatchMsg::Flush(tx))
-            .await
-            .map_err(|_| AuditError::ShutDown)?;
-        rx.await.map_err(|_| AuditError::ShutDown)?
+        self.barrier(false).await
     }
 
-    /// Stop the background worker.
+    /// Drain pending records and wait for the worker to flush and stop.
     pub async fn shutdown(&self) -> Result<(), AuditError> {
-        let _ = self.tx.send(DispatchMsg::Shutdown).await;
-        Ok(())
+        self.barrier(true).await
+    }
+
+    async fn barrier(&self, shutdown: bool) -> Result<(), AuditError> {
+        let send = |queue: Queue| async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let msg = if shutdown {
+                DispatchMsg::Shutdown(tx)
+            } else {
+                DispatchMsg::Flush(tx)
+            };
+            queue.send(msg).await.map_err(|_| AuditError::ShutDown)?;
+            rx.await.map_err(|_| AuditError::ShutDown)?
+        };
+        match &self.queues {
+            Queues::Shared(queue) => send(queue.clone()).await,
+            Queues::Ledger(queues) => join_all(queues.values().cloned().map(send))
+                .await
+                .into_iter()
+                .collect(),
+        }
     }
 }
 
@@ -341,14 +403,53 @@ pub fn build_dispatcher(
     settings: &AuditSettings,
     logger_provider: Option<&opentelemetry_sdk::logs::SdkLoggerProvider>,
 ) -> Result<AuditDispatcher, AuditError> {
-    let sink: Arc<dyn AuditSink> = match settings.export {
-        AuditExport::Off => Arc::new(NoopSink),
-        AuditExport::Stdout => Arc::new(StdoutSink::new(settings.include_entity_types)),
+    build_with_metrics(settings, logger_provider, None)
+}
+
+pub(crate) fn build_with_metrics(
+    settings: &AuditSettings,
+    logger_provider: Option<&opentelemetry_sdk::logs::SdkLoggerProvider>,
+    metrics: Option<crate::telemetry::Metrics>,
+) -> Result<AuditDispatcher, AuditError> {
+    let dropped = Arc::new(Losses {
+        count: AtomicU64::new(0),
+        metrics,
+    });
+    let spawn = |sink: Arc<dyn AuditSink>, concurrency| {
+        let (tx, rx) = mpsc::channel(settings.queue_capacity.max(1));
+        tokio::spawn(run_worker(rx, sink, dropped.clone(), concurrency));
+        tx
+    };
+    let queues = match settings.export {
+        AuditExport::Ledger => {
+            let address = settings
+                .ledger
+                .address()
+                .map_err(|err| AuditError::Config(err.to_string()))?;
+            let sink = Arc::new(ledger::LedgerSink::new(
+                settings,
+                address,
+                dropped.metrics.clone(),
+            )?);
+            let mut queues = BTreeMap::new();
+            for tenant in &settings.ledger.tenants {
+                queues.insert(tenant.clone(), spawn(sink.clone(), 32));
+            }
+            Queues::Ledger(queues)
+        }
+        AuditExport::Off => Queues::Shared(spawn(Arc::new(NoopSink), 1)),
+        AuditExport::Stdout => Queues::Shared(spawn(
+            Arc::new(StdoutSink::new(settings.include_entity_types)),
+            1,
+        )),
         AuditExport::File => {
             let path = settings.file_path.clone().ok_or_else(|| {
                 AuditError::Config("audit export is file but no path is configured".into())
             })?;
-            Arc::new(FileSink::new(path, settings.include_entity_types)?)
+            Queues::Shared(spawn(
+                Arc::new(FileSink::new(path, settings.include_entity_types)?),
+                1,
+            ))
         }
         AuditExport::Otlp => {
             let provider = logger_provider.ok_or_else(|| {
@@ -356,41 +457,67 @@ pub fn build_dispatcher(
                     "audit export is otlp but no OpenTelemetry logger provider was supplied".into(),
                 )
             })?;
-            Arc::new(OtlpSink::new(provider, settings.include_entity_types))
+            Queues::Shared(spawn(
+                Arc::new(OtlpSink::new(provider, settings.include_entity_types)),
+                1,
+            ))
         }
     };
 
-    let capacity = settings.queue_capacity.max(1);
-    let (tx, rx) = mpsc::channel(capacity);
-    let dropped = Arc::new(AtomicU64::new(0));
-    let sink_name = sink.name();
-    let include_entity_types = settings.include_entity_types;
-
-    tokio::spawn(run_worker(rx, sink));
-
     Ok(AuditDispatcher {
-        tx,
+        queues,
         dropped,
-        include_entity_types,
-        sink_name,
+        include_entity_types: settings.include_entity_types,
+        sink_name: settings.export.as_str(),
     })
 }
 
-async fn run_worker(mut rx: mpsc::Receiver<DispatchMsg>, sink: Arc<dyn AuditSink>) {
-    while let Some(msg) = rx.recv().await {
-        match msg {
-            DispatchMsg::Event(event) => {
-                if let Err(err) = emit_with_retry(sink.as_ref(), &event).await {
-                    tracing::warn!(error = %err, sink = sink.name(), "audit emit failed");
+async fn run_worker(
+    mut rx: mpsc::Receiver<DispatchMsg>,
+    sink: Arc<dyn AuditSink>,
+    dropped: Arc<Losses>,
+    concurrency: usize,
+) {
+    let mut failure = None;
+    let mut pending = FuturesUnordered::new();
+    let mut barrier: Option<(bool, Reply)> = None;
+    loop {
+        if pending.is_empty() {
+            if let Some((shutdown, reply)) = barrier.take() {
+                let result = sink.flush().await.and(failure.take().map_or(Ok(()), Err));
+                let _ = reply.send(result);
+                if shutdown {
+                    return;
                 }
             }
-            DispatchMsg::Flush(reply) => {
-                let result = sink.flush().await;
-                let _ = reply.send(result);
+        }
+        tokio::select! {
+            Some(result) = pending.next(), if !pending.is_empty() => {
+                if let Err(err) = result {
+                    let count = dropped.record();
+                    if count == 1 || count.is_multiple_of(100) {
+                        tracing::warn!(error = %err, sink = sink.name(), dropped = count, "audit emit failed");
+                    }
+                    failure = Some(err);
+                }
             }
-            DispatchMsg::Shutdown => {
-                let _ = sink.flush().await;
-                break;
+            message = rx.recv(), if barrier.is_none() && pending.len() < concurrency => {
+                match message {
+                    Some(DispatchMsg::Event(event)) => {
+                        let sink = sink.as_ref();
+                        pending.push(async move { emit_with_retry(sink, &event).await });
+                    }
+                    Some(DispatchMsg::Flush(reply)) => barrier = Some((false, reply)),
+                    Some(DispatchMsg::Shutdown(reply)) => barrier = Some((true, reply)),
+                    None => {
+                        while let Some(result) = pending.next().await {
+                            if result.is_err() {
+                                dropped.record();
+                            }
+                        }
+                        return;
+                    }
+                }
             }
         }
     }
@@ -403,6 +530,7 @@ async fn emit_with_retry(sink: &dyn AuditSink, event: &AuditEvent) -> Result<(),
     for attempt in 0..ATTEMPTS {
         match sink.emit(event).await {
             Ok(()) => return Ok(()),
+            Err(err @ AuditError::Config(_)) => return Err(err),
             Err(err) => {
                 last_err = Some(err);
                 if attempt + 1 < ATTEMPTS {

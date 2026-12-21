@@ -1,7 +1,8 @@
 # Installation
 
-MSRV is Rust **1.88** (`rust-version` in the workspace `Cargo.toml`). CI and
-published images use **1.93**. Use [Mise](https://mise.jdx.dev/) or [rustup](https://rustup.rs/):
+The minimum Rust version is **1.88**, except for `redact-gateway`, which
+requires **1.89** for its NATS client. Published images use **1.93**.
+Use [Mise](https://mise.jdx.dev/) or [rustup](https://rustup.rs/):
 
 ```bash
 mise install rust@1.93.0

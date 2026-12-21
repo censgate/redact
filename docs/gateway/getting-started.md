@@ -2,6 +2,8 @@
 
 A short path from a fresh checkout to a working gateway. Each step builds on the last; you can stop after step 1 if you only need local redaction.
 
+To stream a synthetic record to your own NATS server, try the [JetStream example](jetstream.md). The examples below need no broker.
+
 Related: [configuration](configuration.md) · [policy](policy.md) · [tokenization](tokenization.md) · [authentication](authentication.md) · [streaming](streaming.md) · [telemetry](telemetry.md) · [audit](audit.md) · [deployment](deployment.md) · [secrets detection](../secrets-detection.md)
 
 ## 1. Try it with no provider

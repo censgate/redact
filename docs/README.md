@@ -7,6 +7,9 @@
 - [WebAssembly](wasm.md) — Pattern engine for browsers and Workers
 - [NER](ner.md) — Optional ONNX named-entity recognition
 - [Gateway getting started](gateway/getting-started.md) — Local redaction, Ollama, OpenAI SDK
+- [Privacy API](../crates/redact-gateway/openapi.yaml) — OpenAPI contract
+- [Local JetStream example](gateway/jetstream.md) — Stream a Redact CBOR record
+- [Offline attestations](../crates/redact-verify/README.md#detached-control-attestations) — Verify signatures and evidence hashes
 - [Gateway](gateway/) — Configuration, policy, tokenization, auth, telemetry, audit, streaming, deployment
 - [Benchmarks](benchmarks/) — oha vs Presidio (p50 **32×** on the 2026-04-18 payload)
 - [Project structure](project-structure.md)

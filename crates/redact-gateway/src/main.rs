@@ -83,7 +83,7 @@ enum Command {
     CheckTokenStore,
     /// Run one bounded expiry-maintenance slice over an authorized inventory.
     ///
-    /// Clears expired ciphertext of already imported contexts only; identity
+    /// Clears expired ciphertext of active or fully imported contexts; identity
     /// reservations are kept and never-imported contexts are not migrated.
     /// Prints an identifier-free JSON summary. Exits 0 when the slice stopped
     /// cleanly (including budget/deadline stops that the next run resumes) and
@@ -209,7 +209,12 @@ async fn main() -> Result<()> {
         }
         Command::CheckTokenStore => {
             let backend = redact_gateway::server::check_token_store(&config).await?;
-            println!("token-store preflight passed: {backend}; writer drain and restore rehearsal remain operator gates");
+            let gate = if config.vault.backend == redact_gateway::config::VaultBackend::Postgres {
+                "restore rehearsal remains an operator gate"
+            } else {
+                "writer drain and restore rehearsal remain operator gates"
+            };
+            println!("token-store preflight passed: {backend}; {gate}");
             Ok(())
         }
         Command::MaintainTokenStore(args) => {

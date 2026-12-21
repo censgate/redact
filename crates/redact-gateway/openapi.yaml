@@ -1,0 +1,190 @@
+openapi: 3.1.0
+info:
+  title: Redact privacy operations
+  version: '1.0.0'
+  description: Authenticated privacy operations only. Inference, analysis and probes are separate route groups.
+security:
+  - bearer: []
+  - apiKey: []
+paths:
+  /v1/redact:
+    post:
+      operationId: redactText
+      description: Applies policy. Check blocked even for HTTP 200. A missing context generates a session ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RedactRequest'}
+      responses:
+        '200':
+          description: Policy decision and transformed text
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RedactResponse'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/restore:
+    post:
+      operationId: restoreText
+      description: Unknown or foreign tokens are preserved and counted as missing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RestoreRequest'}
+      responses:
+        '200':
+          description: Restored text within the authenticated context
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RestoreResponse'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/vault/context:
+    delete:
+      operationId: eraseContext
+      requestBody: {$ref: '#/components/requestBodies/Context'}
+      responses:
+        '200': {$ref: '#/components/responses/Context'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/vault/context/verify:
+    post:
+      operationId: verifyContextAbsence
+      requestBody: {$ref: '#/components/requestBodies/Context'}
+      responses:
+        '200': {$ref: '#/components/responses/Context'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/credentials/predecessors:
+    post:
+      operationId: registerPredecessor
+      description: Both credentials must authenticate to the same tenant. Do not log the proof header.
+      parameters:
+        - name: x-predecessor-authorization
+          in: header
+          required: true
+          schema: {type: string, writeOnly: true}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Credential lineage after registration
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lineage'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+    apiKey: {type: apiKey, in: header, name: x-api-key}
+  requestBodies:
+    Context:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [vault]
+            properties:
+              vault: {$ref: '#/components/schemas/Vault', required: [context_id]}
+  responses:
+    Context:
+      description: Verified means absent across the credential lineage, not simply that the request succeeded.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ContextResponse'}
+    Error:
+      description: Gateway errors are typed JSON. HTTP extraction errors may be plain text.
+      content:
+        text/plain:
+          schema: {type: string}
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [type, message]
+                properties:
+                  type: {type: string}
+                  message: {type: string}
+                  code: {type: string}
+  schemas:
+    Count: {type: integer, minimum: 0}
+    Counts:
+      type: object
+      additionalProperties: {$ref: '#/components/schemas/Count'}
+    Vault:
+      type: object
+      additionalProperties: false
+      properties:
+        context_id: {type: string, description: Must equal session_id when both are supplied.}
+    TextRequest:
+      type: object
+      required: [text]
+      properties:
+        text: {type: string}
+        session_id: {type: string}
+        vault: {$ref: '#/components/schemas/Vault'}
+    RedactRequest:
+      allOf:
+        - {$ref: '#/components/schemas/TextRequest'}
+        - type: object
+          properties:
+            profile: {type: string, description: A credential-bound profile takes priority.}
+    RestoreRequest:
+      allOf:
+        - {$ref: '#/components/schemas/TextRequest'}
+        - anyOf:
+            - required: [session_id]
+            - required: [vault]
+              properties:
+                vault: {required: [context_id]}
+    Outcome:
+      type: object
+      required: [redactions_applied, entity_counts, action_counts, entity_action_counts, blocked_entities, tokens_issued, allowed]
+      properties:
+        redactions_applied: {$ref: '#/components/schemas/Count'}
+        entity_counts: {$ref: '#/components/schemas/Counts'}
+        action_counts: {$ref: '#/components/schemas/Counts'}
+        entity_action_counts:
+          type: object
+          additionalProperties: {$ref: '#/components/schemas/Counts'}
+        blocked_entities: {type: array, items: {type: string}}
+        tokens_issued: {$ref: '#/components/schemas/Count'}
+        allowed: {$ref: '#/components/schemas/Count'}
+    RedactResponse:
+      type: object
+      required: [text, profile, session_id, blocked, outcome, content_sha256]
+      properties:
+        text: {type: string}
+        profile: {type: string}
+        session_id: {type: string}
+        blocked: {type: boolean}
+        outcome: {$ref: '#/components/schemas/Outcome'}
+        content_sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    RestoreResponse:
+      type: object
+      required: [text, session_id, restored, missing]
+      properties:
+        text: {type: string}
+        session_id: {type: string}
+        restored: {$ref: '#/components/schemas/Count'}
+        missing: {$ref: '#/components/schemas/Count'}
+    Lineage:
+      type: object
+      required: [lineage_revision, predecessor_count]
+      properties:
+        lineage_revision: {$ref: '#/components/schemas/Count'}
+        predecessor_count: {$ref: '#/components/schemas/Count'}
+    ContextResponse:
+      allOf:
+        - {$ref: '#/components/schemas/Lineage'}
+        - type: object
+          required: [state, verified]
+          properties:
+            state: {type: string, enum: [present, absent]}
+            verified: {type: boolean}

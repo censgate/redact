@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- New installations can select [standalone PostgreSQL](crates/redact-token-store/README.md#standalone-postgresql)
+  for indexed tokens and encrypted credential lineage. Remote PostgreSQL now
+  requires `sslmode=verify-full`. Existing indexed KV migrations keep their source.
+- Breaking: indexed storage and explicit tenant mappings require a
+  [JetStream audit export](docs/gateway/jetstream.md). Configure the broker
+  before upgrading. Explicit OIDC tenant claims no longer fall back. Public
+  settings and gateway state have new fields; use defaults or the server builder.
+- Preserve the [privacy API](crates/redact-gateway/openapi.yaml) routes. Bound multi-tenant
+  work before storage and run scalar redaction on a bounded blocking pool.
+
 ### Fixed
 
 - Mask anonymizer: `mask_start_chars + mask_end_chars` no longer overflows.
@@ -16,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Redact-only deterministic CBOR publisher, test vectors and loss accounting.
+- `redact-verify attestation` checks detached operator signatures and evidence
+  file hashes independently of the legacy pack verifier.
 - cargo-fuzz targets for the analyzer and anonymizers (`fuzz/`), run for a
   fixed time per target by the nightly workflow. See `docs/testing.md#fuzzing`.
 

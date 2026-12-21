@@ -363,7 +363,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build with MSRV
-        run: cargo build --workspace --all-features
+        run: cargo build --locked --workspace --all-features
 
   # Independent of the OS/Rust matrix so it does not multiply CI time.
   gateway-examples:
@@ -427,6 +427,9 @@ jobs:
 
       - name: Smoke test gateway image
         run: IMAGE=redact-gateway:ci ./scripts/ci/smoke-gateway.sh
+
+      - name: Test gateway image with PostgreSQL, PgBouncer and JetStream
+        run: IMAGE=redact-gateway:ci python3 scripts/token-store/test-image.py
 
       - name: Build API image
         run: docker build -f Dockerfile -t redact-api:ci .

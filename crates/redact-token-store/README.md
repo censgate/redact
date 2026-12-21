@@ -1,14 +1,17 @@
-# Purpose-built token storage (draft)
+# Indexed token storage
 
 Atomic token allocation, selective resolution, permanent retirement and bounded
 expiry cleanup are implemented with PostgreSQL and an OpenBao KV v2 reference
-adapter. The gateway has an opt-in PostgreSQL integration. No existing settings
-select it automatically; this draft must not be deployed before its migration
-and release gates are reviewed.
+adapter. For new deployments use `vault.backend: postgres`. Existing KV users
+must follow the separate migration protocol. No configuration switches a live
+generation automatically.
 
 Review registry prerequisites, rollout, preflight checks and the irreversible
 source-fence rollback boundary before enabling this integration in a live
 environment.
+
+Gateway deployments with `vault.indexed` require [JetStream](../../docs/gateway/jetstream.md).
+The token store itself does not publish records or depend on the broker.
 
 ## Contract and access patterns
 
@@ -46,7 +49,8 @@ Apply `src/schema.sql`, then every file under `migrations/` in order (see Schema
 changes), with a migration role to a dedicated database. Runtime uses
 NOSUPERUSER NOBYPASSRLS, owns no tables, receives schema USAGE and
 SELECT/INSERT/UPDATE/DELETE on `contexts`, `entries`, `aliases` only, plus SELECT
-on `configuration`. Do not grant child-partition access, schema CREATE or migration
+on `configuration`. Standalone deployments also need SELECT/INSERT/UPDATE on
+`lineage` (no DELETE or TRUNCATE). Do not grant child-partition access, schema CREATE or migration
 rights. Startup and readiness reject privileged/owner roles, unsafe grants, direct
 partition access, disabled/altered RLS and extra policies. Every operation binds scope and
 sets the tenant transaction-locally for forced RLS. This defends missing predicates;
@@ -109,6 +113,80 @@ otherwise the migration builds the index inline and blocks writes. The
 Run both with `--self-test` after changing them; the pass and fail fixtures live in
 `scripts/token-store/testdata/migration-safety/`.
 
+## Standalone PostgreSQL
+
+Use fresh databases, `vault.backend: postgres`, `vault.indexed`, authentication,
+a shared 32-byte base64 DEK, positive `ttl_secs` and [JetStream](../../docs/gateway/jetstream.md).
+Omit `legacy_writers_drained`. No KV service is needed.
+
+The [single-shard deployment](../../deploy/kubernetes/postgres/) uses a
+`redact-runtime` Secret provisioned by an operator such as External Secrets
+Operator and a `redact-postgres` ConfigMap containing `gateway.yaml`. Set the
+release image and broker DNS name. Use
+`mesh_mtls: true` only where the network enforces mutual TLS for service
+traffic, including NATS. Otherwise use [native TLS](../../docs/gateway/jetstream.md).
+Supply `api-keys`, `dek`, `database-url`, `ca.crt` and `user.seed` at startup
+and restart replicas after credential changes. Shared keys represent one
+tenant; use tenant key files and matching stream subjects for multiple tenants.
+
+1. Apply the baseline and numbered migrations as described above, including
+   `000001_lineage.sql`. Grant only the runtime permissions listed above.
+2. For each replica provide the same ordered logical `shard_ids` and 256-entry
+   `ownership` map. Each value indexes `shard_ids`. Provide the corresponding
+   URLs through `connection_env`, not through the configuration document.
+   Remote connections require `sslmode=verify-full` with a trusted CA and the
+   matching DNS name. Only literal loopback addresses allow insecure local tests.
+3. Compute the non-secret generation commitment offline. For the single-shard
+   example, with `TOKEN_STORE_ROOT_KEY_FILE` pointing to the base64 DEK file:
+
+   ```sh
+   python3 -c 'import json; print(json.dumps([["primary"], [0]*256]))' | \
+     cargo run --quiet -p redact-token-store --example configuration -- --greenfield
+   ```
+
+   For multiple shards supply `[shard_ids, ownership]` as JSON instead. As the
+   migration role, insert the result and each database's own logical ID once:
+
+   ```sql
+   INSERT INTO redact_tokens_v1.configuration (singleton,commitment,shard_id)
+   VALUES (true, :'commitment', :'shard_id');
+   ```
+
+4. Run `redact-gateway --config gateway.yaml check-token-store` with runtime
+   credentials before serving. Startup and readiness check every shard's
+   configuration, forced RLS, policy and grants. Verify broker access separately.
+   No request populates a missing generation or falls back to KV or memory.
+
+### Transaction pooling
+
+Use a maintained PgBouncer release with protocol-level prepared statement
+tracking (introduced in 1.21). Set `pool_mode = transaction` and explicitly
+set `max_prepared_statements = 200` (nonzero required). SQLx uses named
+statements even with its cache disabled. The gateway omits `extra_float_digits`
+at startup; no `ignore_startup_parameters` exception is needed. Tenant scope
+is transaction-local. Budget up to 16 client connections per replica per shard.
+
+Use `sslmode=verify-full&sslrootcert=/run/redact/ca.crt` on the runtime URL
+with the pooler's certificate name. Set `client_tls_sslmode = require` with
+the pooler's certificate and key, and `server_tls_sslmode = verify-full` with
+`server_tls_ca_file` and the database's certificate name. Run schema changes
+directly against the database, not through the transaction pool.
+
+### Retention and recovery
+
+Credential lineage is encrypted and tenant-scoped (1 MiB per graph). Erase
+and verify follow up to 32 predecessors. Rotation never grants restore rights.
+
+Keep lineage for as long as predecessor contexts must remain discoverable.
+Expiry clears token ciphertext, not credential edges or identity reservations.
+Schedule `maintain-token-store` with an authorized, subject-bound inventory and
+durable cursor. Rehearse coordinated point-in-time recovery across shards with
+the original DEK, map, graph, configuration, aliases, reservations and retirement
+fences. Replay later erasures and rotations before reopening traffic. A valid
+old snapshot alone cannot prove freshness. Roll back only to a binary supporting
+the same generation. **Never rewrite a commitment to switch modes.** There is no
+automatic export of an existing KV graph into a standalone generation.
+
 ## Migration protocol
 
 Configuration is startup-only under `vault.indexed`:
@@ -118,11 +196,12 @@ Configuration is startup-only under `vault.indexed`:
 - `ownership`: exactly 256 shard indices, immutable across replicas.
 - `legacy_writers_drained`: explicit operator acknowledgement of the barrier below.
 
-Authentication, a durable existing DEK and a `vault_kv2` source are required.
+Only this mode requires a `vault_kv2` source and `legacy_writers_drained: true`,
+in addition to authentication and the durable existing DEK.
 The source keeps renewable Kubernetes authentication and credential lineage.
 The indexed backend does not replace the predecessor graph; erasure still walks it.
 
-1. Review both draft PRs. Upgrade legacy writers to the freeze-aware code, then drain
+1. Upgrade legacy writers to the freeze-aware code, then drain
    all old binaries and in-flight legacy mutations before enabling indexed traffic.
    Old binaries ignore the new field; a CAS fence cannot protect against them.
    Restrict old credentials as necessary. Never run legacy erase/write routes after
@@ -162,7 +241,7 @@ Erase verification retries cleanup and never reports physical completion merely
 because the context is fenced. OpenBao destruction records a durable version cursor;
 repeated calls make progress without restarting from version one.
 
-Erasure uses a separate CAS source fence, not the strict identity-import freeze.
+In migration mode erasure uses a separate CAS source fence, not the strict identity-import freeze.
 Pruned, destroyed, malformed, rebound or over-limit legacy histories can therefore
 be erased without proving safe import. Target retirement commits first; the source
 then receives an empty permanent fence using its metadata revision, and all earlier
@@ -180,7 +259,7 @@ partial expiry index; OpenBao rewrites the bounded document and destroys prior
 versions. Retry until zero. An authorized maintenance worker must supply subject-bound
 contexts from its inventory; no global tenant-enumerating API or automatic scheduler
 is installed here. The gateway's `maintain-token-store` command is that worker: it
-purges only already imported contexts listed in an operator-supplied inventory,
+purges active standalone or fully imported contexts listed in an operator-supplied inventory,
 with a durable cursor, bounded batches/retries and RED telemetry.
 Backups, WAL, replicas and storage-level remnants require their
 own retention/erasure procedures; row updates are not physical-media zeroization.
@@ -190,7 +269,7 @@ fences and retry cleanup; never fall back to legacy writes. On lost root key, st
 restoration requires the backed-up key. Key rotation and bucket moves require an
 explicit offline, fenced migration with restore parity; no automatic key ring or
 online mover is provided. Database restore must restore mappings, reservations,
-aliases, tombstones and configuration together. Restoring an older snapshot without
+aliases, lineage, tombstones and configuration together. Restoring an older snapshot without
 replaying subsequent retirement fences can resurrect data and is prohibited.
 
 ## OpenBao reference adapter
@@ -252,6 +331,29 @@ TOKEN_STORE_PG_SHARE=/path/to/postgresql/share \
 TOKEN_STORE_BAO_BIN=/path/to/bao \
 python3 scripts/token-store/test-local.py
 ```
+
+For standalone acceptance, omit `TOKEN_STORE_BAO_BIN`, put OpenSSL 3 and
+`nats-server` on `PATH` and set `TOKEN_STORE_RUN_GREENFIELD_ACCEPTANCE=1`.
+This starts no KV server. It exercises two gateway processes with verified
+database TLS, concurrent rotation, restart, isolation, readiness failures,
+expiry cleanup, tamper rejection, erasure and JetStream reconciliation.
+
+To test the packaged gateway instead, use Docker, Cargo, Python 3 and OpenSSL 3:
+
+```sh
+docker build -f Dockerfile.gateway -t redact-gateway:test .
+IMAGE=redact-gateway:test python3 scripts/token-store/test-image.py
+```
+
+This uses an isolated Docker network with no KV service. It exercises the
+example configuration against transaction-pooled PostgreSQL and NKey-authenticated
+JetStream. It does not install or test a service mesh.
+
+For the two-process migration acceptance run, put `nats-server` on `PATH` and set
+`TOKEN_STORE_RUN_BETA_ACCEPTANCE=1`. The harness starts a disposable loopback
+JetStream server, runs the publisher tests and reconciles the number of HTTP
+decisions against published records after graceful shutdown. This tests broker
+delivery, not downstream validation or signed inclusion.
 
 For an optional cross-repository mixed-shard client contract, also set
 `TOKEN_STORE_PLATFORM_TEST_DIR` to a consuming application's checkout that

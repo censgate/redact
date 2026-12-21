@@ -60,8 +60,8 @@ pub const MAX_PREDECESSOR_SUBJECTS: usize = 32;
 /// Durable predecessor subjects for one authenticated credential.
 ///
 /// Persistence follows the token-map backend: process-local for `memory`
-/// (lost on restart; suitable for tests), KV v2 for `vault_kv2` (survives
-/// restart), and unavailable when the backend is `off`.
+/// (lost on restart; suitable for tests), encrypted PostgreSQL for `postgres`,
+/// KV v2 for `vault_kv2`, and unavailable when the backend is `off`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialLineage {
     /// Predecessor subject identifiers, oldest-link first, already transitive.
@@ -97,7 +97,7 @@ pub enum LineagePersistError {
     Store(#[from] TokenMapError),
 }
 
-/// Tenant-scoped predecessor graph stored as one KV record.
+/// Tenant-scoped predecessor graph stored as one revisioned record.
 ///
 /// One document per tenant lets register CAS-serialize concurrent rotations
 /// and reject cross-record cycles. Subject identifiers live in the payload,
@@ -407,6 +407,9 @@ pub async fn build_store(
     match settings.backend {
         VaultBackend::Off => Ok(Arc::new(DisabledStore)),
         VaultBackend::Memory => Ok(Arc::new(MemoryStore::new(settings.ttl_secs))),
+        VaultBackend::Postgres => Err(TokenMapError::Unavailable(
+            "postgres backend must be initialized as an indexed store".to_string(),
+        )),
         VaultBackend::VaultKv2 => {
             #[cfg(feature = "vault")]
             {

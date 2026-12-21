@@ -146,6 +146,8 @@ pub enum VaultBackend {
     Memory,
     /// KV version 2 secrets engine (HashiCorp Vault or OpenBao).
     VaultKv2,
+    /// Standalone indexed PostgreSQL token map.
+    Postgres,
 }
 
 impl VaultBackend {
@@ -155,6 +157,7 @@ impl VaultBackend {
             Self::Off => "off",
             Self::Memory => "memory",
             Self::VaultKv2 => "vault_kv2",
+            Self::Postgres => "postgres",
         }
     }
 }
@@ -167,9 +170,10 @@ impl std::str::FromStr for VaultBackend {
             "off" | "none" | "disabled" => Ok(Self::Off),
             "memory" | "inmemory" | "in_memory" => Ok(Self::Memory),
             "vault_kv2" | "vault" | "kv2" | "openbao" => Ok(Self::VaultKv2),
+            "postgres" => Ok(Self::Postgres),
             other => Err(ConfigError::InvalidValue {
                 key: env::VAULT_BACKEND.to_string(),
-                message: format!("expected off, memory or vault_kv2, got `{other}`"),
+                message: format!("expected off, memory, vault_kv2 or postgres, got `{other}`"),
             }),
         }
     }
@@ -261,6 +265,8 @@ pub enum AuditExport {
     File,
     /// OpenTelemetry log records exported over OTLP.
     Otlp,
+    /// Redact CBOR records over JetStream.
+    Ledger,
 }
 
 impl AuditExport {
@@ -271,6 +277,7 @@ impl AuditExport {
             Self::Stdout => "stdout",
             Self::File => "file",
             Self::Otlp => "otlp",
+            Self::Ledger => "ledger",
         }
     }
 }
@@ -284,9 +291,10 @@ impl std::str::FromStr for AuditExport {
             "stdout" | "console" => Ok(Self::Stdout),
             "file" => Ok(Self::File),
             "otlp" | "otel" => Ok(Self::Otlp),
+            "ledger" => Ok(Self::Ledger),
             other => Err(ConfigError::InvalidValue {
                 key: env::AUDIT_EXPORT.to_string(),
-                message: format!("expected off, stdout, file or otlp, got `{other}`"),
+                message: format!("expected off, stdout, file, otlp or ledger, got `{other}`"),
             }),
         }
     }
@@ -459,7 +467,7 @@ pub struct NerSettings {
 /// Token map backend settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultSettings {
-    /// Optional indexed target; legacy backend remains the migration/lineage source.
+    /// Indexed target and optional KV v2 migration configuration.
     #[serde(default)]
     pub indexed: Option<IndexedTokenSettings>,
     /// Selected backend.
@@ -510,7 +518,7 @@ impl Default for VaultSettings {
     }
 }
 
-/// Explicit startup-only indexed-token migration configuration. Connection
+/// Startup-only indexed-token configuration. Connection
 /// secrets live in named environment variables and are never serialized here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -522,6 +530,7 @@ pub struct IndexedTokenSettings {
     /// Immutable ownership of all 256 routing buckets; each value is a shard index.
     pub ownership: Vec<usize>,
     /// Explicit acknowledgement that old binaries and in-flight mutations were drained.
+    #[serde(default)]
     pub legacy_writers_drained: bool,
 }
 
@@ -559,6 +568,9 @@ pub struct AuthSettings {
     /// Accepted static keys. Never logged or exported.
     #[serde(skip_serializing)]
     pub api_keys: Vec<String>,
+    /// Mounted per-tenant inbound keys, one key per line. Never mixed with `api_keys`.
+    #[serde(default)]
+    pub tenant_key_files: std::collections::BTreeMap<String, PathBuf>,
     /// OIDC settings, used when `mode` is `oidc`.
     pub oidc: OidcSettings,
 }
@@ -568,6 +580,7 @@ impl Default for AuthSettings {
         Self {
             mode: AuthMode::None,
             api_keys: Vec::new(),
+            tenant_key_files: Default::default(),
             oidc: OidcSettings {
                 jwks_refresh_secs: 300,
                 leeway_secs: 60,
@@ -577,11 +590,108 @@ impl Default for AuthSettings {
     }
 }
 
+/// One JetStream workload identity with an explicit tenant allowlist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LedgerSettings {
+    /// TLS endpoint, mesh-protected service or loopback development server.
+    pub url: String,
+    /// Authorized tenant tokens, matching the workload's broker grants.
+    pub tenants: std::collections::BTreeSet<String>,
+    /// Read-only file holding the Redact workload's NATS user seed.
+    pub nkey_file: Option<PathBuf>,
+    /// Require an external service mesh to secure a plain NATS connection.
+    pub mesh_mtls: bool,
+    /// Optional private root certificate bundle.
+    pub ca_file: Option<PathBuf>,
+}
+
+pub(crate) struct LedgerAddress {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) tls: bool,
+}
+
+impl LedgerSettings {
+    fn mesh_service(host: &str) -> bool {
+        let Some(names) = host.strip_suffix(".svc.cluster.local") else {
+            return false;
+        };
+        let Some((service, namespace)) = names.split_once('.') else {
+            return false;
+        };
+        [service, namespace].into_iter().all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+    }
+
+    pub(crate) fn address(&self) -> Result<LedgerAddress, ConfigError> {
+        let invalid = || {
+            ConfigError::Invalid("ledger requires tenant tokens, a workload nkey_file and tls:// or mesh_mtls with nats://; only loopback permits unauthenticated development".into())
+        };
+        let addr = reqwest::Url::parse(&self.url).map_err(|_| invalid())?;
+        let host = addr
+            .host_str()
+            .ok_or_else(invalid)?
+            .trim_matches(['[', ']']);
+        let local = host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+        let tls = self.url.starts_with("tls://");
+        let plain = self.url.starts_with("nats://");
+        let development = local && plain && !self.mesh_mtls;
+        if self.tenants.is_empty()
+            || self.tenants.iter().any(|tenant| {
+                !(1..=64).contains(&tenant.len())
+                    || tenant.starts_with(['-', '_'])
+                    || !tenant.bytes().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || matches!(byte, b'_' | b'-')
+                    })
+            })
+            || host.is_empty()
+            || addr.port() == Some(0)
+            || (self.mesh_mtls && !Self::mesh_service(host))
+            || !addr.username().is_empty()
+            || addr.password().is_some()
+            || self.url.chars().any(char::is_whitespace)
+            || self.url.contains(['?', '#', '@', '\\'])
+            || self
+                .url
+                .split_once("://")
+                .is_none_or(|(_, host)| host.contains('/'))
+            || !(development || tls && !self.mesh_mtls || plain && self.mesh_mtls)
+            || (!tls && self.ca_file.is_some())
+            || (!development && self.nkey_file.is_none())
+            || self
+                .nkey_file
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(invalid());
+        }
+        Ok(LedgerAddress {
+            host: host.to_owned(),
+            port: addr.port().unwrap_or(4222),
+            tls,
+        })
+    }
+}
+
 /// Audit emission settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditSettings {
     /// Selected sink.
     pub export: AuditExport,
+    /// JetStream settings required for indexed storage or explicit tenant mappings.
+    #[serde(default)]
+    pub ledger: LedgerSettings,
     /// Destination path when the sink is `file`.
     pub file_path: Option<PathBuf>,
     /// Bounded queue capacity before records are dropped.
@@ -594,6 +704,7 @@ impl Default for AuditSettings {
     fn default() -> Self {
         Self {
             export: AuditExport::Off,
+            ledger: LedgerSettings::default(),
             file_path: None,
             queue_capacity: 4096,
             include_entity_types: true,
@@ -701,7 +812,19 @@ impl ResolvedConfig {
                 self.provider.base_url
             )));
         }
-        if self.auth.mode == AuthMode::ApiKey && self.auth.api_keys.is_empty() {
+        if !self.auth.tenant_key_files.is_empty() {
+            if self.auth.mode != AuthMode::ApiKey
+                || !self.auth.api_keys.is_empty()
+                || self.audit.export != AuditExport::Ledger
+                || !self
+                    .auth
+                    .tenant_key_files
+                    .keys()
+                    .eq(self.audit.ledger.tenants.iter())
+            {
+                return Err(ConfigError::Invalid("tenant_key_files requires api_key mode, no shared keys and matching JetStream tenants".into()));
+            }
+        } else if self.auth.mode == AuthMode::ApiKey && self.auth.api_keys.is_empty() {
             return Err(ConfigError::Invalid(
                 "auth mode is api_key but no API keys are configured".to_string(),
             ));
@@ -727,11 +850,21 @@ impl ResolvedConfig {
                     .to_string(),
             ));
         }
+        if self.vault.backend == VaultBackend::Postgres && self.vault.indexed.is_none() {
+            return Err(ConfigError::Invalid(
+                "postgres backend requires vault.indexed".into(),
+            ));
+        }
         if let Some(indexed) = &self.vault.indexed {
             if self.auth.mode == AuthMode::None
-                || self.vault.backend != VaultBackend::VaultKv2
+                || !matches!(
+                    self.vault.backend,
+                    VaultBackend::VaultKv2 | VaultBackend::Postgres
+                )
                 || self.vault.data_encryption_key.is_none()
-                || !indexed.legacy_writers_drained
+                || self.vault.ttl_secs == 0
+                || (self.vault.backend == VaultBackend::VaultKv2 && !indexed.legacy_writers_drained)
+                || (self.vault.backend == VaultBackend::Postgres && indexed.legacy_writers_drained)
                 || indexed.shard_ids.is_empty()
                 || indexed.shard_ids.len() != indexed.connection_env.len()
                 || indexed.ownership.len() != 256
@@ -747,7 +880,7 @@ impl ResolvedConfig {
                     .len()
                     != indexed.shard_ids.len()
             {
-                return Err(ConfigError::Invalid("indexed storage requires authentication, a durable key, a KV v2 migration source, drained legacy writers and a complete immutable shard map".into()));
+                return Err(ConfigError::Invalid("indexed storage requires authentication, a durable key, a complete immutable shard map, and either postgres without legacy writers or vault_kv2 with drained legacy writers".into()));
             }
         }
         if self.vault.backend == VaultBackend::VaultKv2 && self.vault.address.is_none() {
@@ -768,6 +901,33 @@ impl ResolvedConfig {
                 "vault_kv2 kubernetes auth requires vault.kubernetes_role \
                  (dedicated redact-gateway role on the token-map service; never external-secrets)"
                     .to_string(),
+            ));
+        }
+        if self.audit.export == AuditExport::Ledger {
+            self.audit.ledger.address()?;
+            let named = self
+                .audit
+                .ledger
+                .tenants
+                .iter()
+                .any(|tenant| tenant != "default");
+            let scoped_oidc = self.auth.mode == AuthMode::Oidc
+                && self
+                    .auth
+                    .oidc
+                    .tenant_claim
+                    .as_deref()
+                    .is_some_and(|name| !name.trim().is_empty())
+                && !self.auth.oidc.allow_missing_audience;
+            if named && self.auth.tenant_key_files.is_empty() && !scoped_oidc {
+                return Err(ConfigError::Invalid("named ledger tenants require tenant_key_files or OIDC with audience and explicit tenant_claim".into()));
+            }
+        } else if self.audit.ledger != LedgerSettings::default()
+            || self.vault.indexed.is_some()
+            || (self.auth.mode == AuthMode::Oidc && self.auth.oidc.tenant_claim.is_some())
+        {
+            return Err(ConfigError::Invalid(
+                "tenant-scoped or indexed operation requires audit.export: ledger".into(),
             ));
         }
         if self.audit.export == AuditExport::File && self.audit.file_path.is_none() {
@@ -878,6 +1038,7 @@ impl ResolvedConfig {
         next.vault = self.vault.clone();
         next.auth = self.auth.clone();
         next.audit.export = self.audit.export;
+        next.audit.ledger = self.audit.ledger.clone();
         next.audit.file_path = self.audit.file_path.clone();
         next.audit.queue_capacity = self.audit.queue_capacity;
         next.telemetry.filter = self.telemetry.filter.clone();
@@ -962,6 +1123,9 @@ impl ResolvedConfig {
         if self.auth.api_keys != next.auth.api_keys {
             changed.push("auth.api_keys");
         }
+        if self.auth.tenant_key_files != next.auth.tenant_key_files {
+            changed.push("auth.tenant_key_files");
+        }
         if self.auth.oidc.issuer != next.auth.oidc.issuer
             || self.auth.oidc.audience != next.auth.oidc.audience
             || self.auth.oidc.jwks_url != next.auth.oidc.jwks_url
@@ -976,6 +1140,9 @@ impl ResolvedConfig {
         }
         if self.audit.export != next.audit.export {
             changed.push("audit.export");
+        }
+        if self.audit.ledger != next.audit.ledger {
+            changed.push("audit.ledger");
         }
         if self.audit.file_path != next.audit.file_path {
             changed.push("audit.file_path");
@@ -1125,6 +1292,70 @@ mod tests {
         config.vault.backend = VaultBackend::VaultKv2;
         assert!(config.validate().is_err());
         config.vault.address = Some("http://127.0.0.1:8200".to_string());
+        assert!(config.validate().is_ok());
+    }
+
+    fn indexed_config() -> ResolvedConfig {
+        use base64::Engine as _;
+        let mut config = ResolvedConfig::default();
+        config.auth.mode = AuthMode::ApiKey;
+        config.auth.api_keys.push("secret".into());
+        config.vault.backend = VaultBackend::Postgres;
+        config.vault.data_encryption_key =
+            Some(base64::engine::general_purpose::STANDARD.encode([1u8; 32]));
+        config.vault.indexed = Some(IndexedTokenSettings {
+            shard_ids: vec!["shard-0".into()],
+            connection_env: vec!["DATABASE_URL".into()],
+            ownership: vec![0; 256],
+            legacy_writers_drained: false,
+        });
+        config.audit.export = AuditExport::Ledger;
+        config.audit.ledger.url = "nats://127.0.0.1:4222".into();
+        config.audit.ledger.tenants.insert("default".into());
+        config
+    }
+
+    #[test]
+    fn postgres_requires_indexed_authenticated_ledger_and_complete_map() {
+        let config = indexed_config();
+        assert!(config.validate().is_ok());
+        let mut invalid = config.clone();
+        invalid.vault.indexed = None;
+        assert!(invalid.validate().is_err());
+        let mut invalid = config.clone();
+        invalid.auth.mode = AuthMode::None;
+        assert!(invalid.validate().is_err());
+        let mut invalid = config.clone();
+        invalid.vault.data_encryption_key = None;
+        assert!(invalid.validate().is_err());
+        let mut invalid = config.clone();
+        invalid.audit.export = AuditExport::Off;
+        assert!(invalid.validate().is_err());
+        let mut invalid = config.clone();
+        invalid.vault.indexed.as_mut().unwrap().ownership.pop();
+        assert!(invalid.validate().is_err());
+        let mut invalid = config;
+        invalid
+            .vault
+            .indexed
+            .as_mut()
+            .unwrap()
+            .legacy_writers_drained = true;
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn indexed_kv2_requires_explicit_writer_drain() {
+        let mut config = indexed_config();
+        config.vault.backend = VaultBackend::VaultKv2;
+        config.vault.address = Some("http://127.0.0.1:8200".into());
+        assert!(config.validate().is_err());
+        config
+            .vault
+            .indexed
+            .as_mut()
+            .unwrap()
+            .legacy_writers_drained = true;
         assert!(config.validate().is_ok());
     }
 

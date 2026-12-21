@@ -62,49 +62,16 @@ curl -s http://localhost:8080/readyz
 
 Collector config: [`deploy/otel-collector.yaml`](../../deploy/otel-collector.yaml).
 
-With `vault_kv2`, concurrent writers to the same session use KV v2 check-and-set with up to eight jittered read-merge-write retries. Empty incoming mapping sets skip the write. Under sustained contention on a single session a write can still exhaust those retries and fail the request; each attempt costs a read plus a write. Production maps belong on a **dedicated KV v2 token-map service**, not the cluster secrets manager.
-
-Compose `--profile vault` is OpenBao **dev mode** + a static token. Local only. It is not a production cluster.
+The optional KV profile is for legacy testing only. Do not expose development
+services outside the local machine.
 
 ## Kubernetes
 
-Manifests: [`deploy/kubernetes/redact-gateway.yaml`](../../deploy/kubernetes/redact-gateway.yaml).
-
-The example production shape is **n replicas + HPA + `vault_kv2` against
-a dedicated token-map service**. `replica=1` / `vault.backend=off` is not a
-supported production topology.
-
-```bash
-# Provider key + inbound API keys (do not commit real values).
-# This Secret is operator-owned. The sample manifest does not include it,
-# so `kubectl apply -f` cannot overwrite live keys with placeholders.
-kubectl create secret generic redact-gateway-secrets \
-  --from-literal=CENSGATE_PROVIDER_API_KEY='…' \
-  --from-literal=CENSGATE_API_KEYS='…'
-
-# CENSGATE_TOKEN_DEK comes from the secrets store via ESO
-# (ExternalSecret target `redact-gateway-dek`). For a local cluster without ESO:
-kubectl create secret generic redact-gateway-dek \
-  --from-literal=CENSGATE_TOKEN_DEK="$(openssl rand -base64 32)"
-
-kubectl apply -f deploy/kubernetes/redact-gateway.yaml
-```
-
-The sample:
-
-- ServiceAccount `redact-gateway` with a projected JWT for Kubernetes auth
-- ConfigMap: `vault.backend=vault_kv2`, address
-  `http://token-map.example.svc.cluster.local:8200`,
-  `auth=kubernetes`, role `redact-gateway` (never `external-secrets`)
-- ExternalSecret owns `redact-gateway-dek` (`CENSGATE_TOKEN_DEK`) from a
-  secrets-store path such as `secret/redact-gateway/dek`. Replace the
-  ClusterSecretStore name and remote key with values from your environment.
-- Deployment `replicas: 2`, Guaranteed QoS 2 CPU / 4Gi (choose nodes that
-  can allocate that request), startupProbe on `/readyz` (NER load + token-map
-  health), topology spread
-- HPA minReplicas 2 / maxReplicas 8; ClusterIP **without** session affinity
-- NetworkPolicy: egress to the token-map service on port 8200 only for KV
-- `auth.mode: api_key` (not `none`)
+The [existing manifest](../../deploy/kubernetes/redact-gateway.yaml) illustrates the
+legacy KV backend. For new installations use [standalone PostgreSQL](../../crates/redact-token-store/README.md#standalone-postgresql)
+and [JetStream](jetstream.md). Supply credentials as secrets. The gateway needs
+no runtime access to a secrets manager. A service mesh can provide mutual TLS
+for internal HTTP; PostgreSQL still requires certificate and hostname verification.
 
 ## Hardening checklist
 
@@ -112,11 +79,11 @@ The sample:
 |------|----------|
 | Enable auth | Set `CENSGATE_AUTH_MODE` to `api_key` or `oidc` before any untrusted edge. Mode `none` is only for trusted networks. |
 | Sealing key | Set `CENSGATE_TOKEN_DEK` (base64 32 bytes) whenever tokenization is used. Share the same value across replicas. |
-| Shared token map | Production must use `vault_kv2` against a **dedicated token-map service** plus a shared `CENSGATE_TOKEN_DEK` from the secrets store via ESO. `off` / `memory` are local-dev only. Do not point the gateway at the cluster secrets manager. |
+| Shared token map | Reversible operations across replicas require shared token storage and a shared `CENSGATE_TOKEN_DEK`. Follow the [indexed migration and writer fence](../../crates/redact-token-store/README.md) if enabling `vault.indexed`. Do not use a cluster secrets manager for token traffic. |
 | Fail-closed profiles | Keep `fail_closed: true` on production profiles so dependency failures reject rather than forward unprotected content. |
-| Audit sink | Set `CENSGATE_AUDIT_EXPORT` to `otlp` (preferred) or `file`, and retain records in a collector / object store with your retention policy. |
+| Audit sink | Configure [JetStream](jetstream.md) for indexed storage or explicit tenant mappings. Monitor delivery losses. |
 | Resource limits | Guaranteed QoS: integer CPU request = limit (sample is 2/2 CPU, 4Gi; choose nodes that can allocate that request). Cap bodies with `CENSGATE_PROVIDER_MAX_BODY_BYTES`. Set `CENSGATE_NER_SESSION_POOL` × `CENSGATE_NER_INTRA_THREADS` to match those cores. |
-| Upstream TLS | Prefer `https://` upstream URLs. Inject provider keys via secrets, not ConfigMaps. |
+| Upstream TLS | Use HTTPS for external providers. Inject keys via secrets, not ConfigMaps. |
 | Profile selection | `allow_profile_header` defaults to `false`. Leave it off when profiles come from JWT claims; enabling it without inbound auth lets any caller choose any profile. |
 | Session restore | `/v1/restore` requires `api_key` or `oidc`. With `auth.mode = none`, chat-surface session resumption keys only on `x-censgate-session-id` — safe only on a trusted network. |
 | Metrics / health | Leave `/livez` and `/readyz` unauthenticated (they already are). Protect `/metrics` at the network layer if scrape labels are sensitive in your environment. |

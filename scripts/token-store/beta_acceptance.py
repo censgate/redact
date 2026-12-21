@@ -40,7 +40,7 @@ def owns_listener(child, port):
     return False
 
 
-def exercise(root, work, env, sql):
+def exercise(root, work, env, sql, *, greenfield=False):
     processes, logs, secrets, contexts = [], [], [], []
     captured, capture_lock = [], threading.Lock()
     capture_bytes = 0
@@ -76,7 +76,7 @@ def exercise(root, work, env, sql):
     thread.start()
     key = base64.b64encode(os.urandom(32)).decode()
     owners = [uuid.uuid4().hex for _ in range(2)]
-    secrets.extend([key, *owners, (work / 'token').read_text().strip()])
+    secrets.extend([key, *owners])
     keyfile = work / 'beta-root-key'
     keyfile.write_text(key)
     keyfile.chmod(0o600)
@@ -85,7 +85,7 @@ def exercise(root, work, env, sql):
         ['http_proxy', 'https_proxy', 'all_proxy']}
     clean.update(CENSGATE_TOKEN_DEK=key,
                  CENSGATE_API_KEYS=','.join(owners),
-                 CENSGATE_VAULT_TOKEN=secrets[-1], CENSGATE_DEFAULT_PROFILE='reversible',
+                 CENSGATE_DEFAULT_PROFILE='reversible',
                  TOKEN_STORE_ROOT_KEY_FILE=str(keyfile), OTEL_SDK_DISABLED='false',
                  OTEL_TRACES_EXPORTER='otlp', OTEL_METRICS_EXPORTER='otlp',
                  OTEL_LOGS_EXPORTER='none', OTEL_TRACES_SAMPLER='always_on',
@@ -95,30 +95,52 @@ def exercise(root, work, env, sql):
                  OTEL_EXPORTER_OTLP_ENDPOINT=f'http://127.0.0.1:{sink.server_port}',
                  OTEL_SERVICE_NAME='synthetic-token-store-acceptance', RUST_LOG='info')
     routing = [['fixture-one', 'fixture-two'], [n % 2 for n in range(256)]]
+    if not greenfield:
+        secrets.append((work / 'token').read_text().strip())
+        clean['CENSGATE_VAULT_TOKEN'] = secrets[-1]
+    command = ['cargo', 'run', '--quiet', '-p', 'redact-token-store', '--example', 'configuration']
+    if greenfield:
+        command += ['--', '--greenfield']
     commitment = subprocess.run(
-        ['cargo', 'run', '--quiet', '-p', 'redact-token-store', '--example', 'configuration'],
+        command,
         cwd=root, env=clean, input=json.dumps(routing), text=True,
         capture_output=True, check=True).stdout.strip()
     assert re.fullmatch('[0-9a-f]{64}', commitment), 'invalid generation commitment'
     config = {'auth': {'mode': 'api_key'}, 'ner': {'required': False},
               'provider': {'base_url': 'http://127.0.0.1:1'},
-              'telemetry': {'operations': 'basic', 'filter': 'info', 'genai_attributes': False},
-              'vault': {'backend': 'vault_kv2', 'address': env['TOKEN_STORE_BAO_ADDR'],
-                        'path_prefix': 'synthetic-beta-' + uuid.uuid4().hex, 'ttl_secs': 3600}}
+              'telemetry': {'operations': 'basic', 'filter': 'info', 'genai_attributes': False}}
+    if greenfield:
+        connections = ['TOKEN_STORE_PG_URL', 'TOKEN_STORE_PG_URL_2']
+        config['vault'] = {'backend': 'postgres', 'indexed': {
+            'shard_ids': routing[0], 'connection_env': connections, 'ownership': routing[1]}}
+        clean = {name: clean[name] for name in [*connections, 'CENSGATE_TOKEN_DEK',
+                 'CENSGATE_API_KEYS', 'CENSGATE_DEFAULT_PROFILE']}
+        clean['OTEL_SDK_DISABLED'] = 'true'
+    else:
+        config['vault'] = {'backend': 'vault_kv2', 'address': env['TOKEN_STORE_BAO_ADDR'],
+                           'path_prefix': 'synthetic-beta-' + uuid.uuid4().hex, 'ttl_secs': 3600}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    decisions = 0
+    decision_lock = threading.Lock()
 
-    def request(peer, path, body=None, owner=0, method=None):
+    def request(peer, path, body=None, owner=0, method=None, predecessor=None):
+        nonlocal decisions
         process, port = peer
         assert process.poll() is None, 'gateway child is not running'
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=data,
                                      headers={'Authorization': 'Bearer ' + owners[owner],
                                               'Content-Type': 'application/json'}, method=method)
+        if predecessor is not None:
+            req.add_header('X-Predecessor-Authorization', 'Bearer ' + owners[predecessor])
         try:
             response = opener.open(req, timeout=15)
         except urllib.error.HTTPError as error:
             response = error
         with response:
+            if path.startswith('/v1/'):
+                with decision_lock:
+                    decisions += 1
             payload = response.read(1024 * 1024 + 1)
             assert len(payload) <= 1024 * 1024, 'response exceeded fixture budget'
             return response.status, json.loads(payload)
@@ -143,6 +165,9 @@ def exercise(root, work, env, sql):
         logs.append(path)
         configfile = work / f'beta-config-{len(logs)}.json'
         configfile.write_text(json.dumps(config))
+        if greenfield:
+            subprocess.run([str(root / 'target/debug/redact-gateway'), '--config', str(configfile),
+                            'check-token-store'], cwd=root, env=clean, check=True)
         with path.open('wb') as output:
             child = subprocess.Popen([str(root / 'target/debug/redact-gateway'),
                                       '--config', str(configfile), '--host', '127.0.0.1',
@@ -175,6 +200,112 @@ def exercise(root, work, env, sql):
 
     results = []
     try:
+        with socket.socket() as reserve:
+            reserve.bind(('127.0.0.1', 0))
+            broker_port = reserve.getsockname()[1]
+        with (work / 'jetstream.log').open('wb') as output:
+            broker = subprocess.Popen(['nats-server', '-js', '-a', '127.0.0.1', '-p', str(broker_port),
+                                       '-sd', str(work / 'jetstream')], stdout=output, stderr=output)
+        processes.append(broker)
+        for _ in range(100):
+            if owns_listener(broker, broker_port):
+                break
+            time.sleep(.1)
+        assert owns_listener(broker, broker_port), 'disposable JetStream failed to start'
+        url = f'nats://127.0.0.1:{broker_port}'
+        subprocess.run(['cargo', 'test', '-p', 'redact-gateway', '--test', 'ledger', '--', '--include-ignored'],
+                       cwd=root, env=dict(env, LEDGER_TEST_URL=url), check=True)
+        if greenfield:
+            subprocess.run(['cargo', 'run', '--quiet', '-p', 'redact-gateway', '--example', 'jetstream',
+                            '--', str(broker_port)], cwd=root, env=env, check=True)
+        fixture = ['cargo', 'run', '--quiet', '-p', 'redact-gateway', '--example', 'ledger_fixture', '--', str(broker_port)]
+        subprocess.run(fixture, cwd=root, env=env, check=True)
+        config['audit'] = {'export': 'ledger', 'ledger': {'url': url, 'tenants': ['default']}}
+        if greenfield:
+            for index, name in enumerate(routing[0]):
+                sql(index, f"INSERT INTO redact_tokens_v1.configuration VALUES(true, '{commitment}', '{name}')")
+            first, second = launch(0), launch(1)
+            ctx = context()
+            original = 'predecessor@fixture.invalid'
+            status, response = red(first, ctx, original)
+            assert status == 200 and re.fullmatch(r'\[EMAIL_ADDRESS_[0-9]+\]', response['text']), 'old token allocation failed'
+            label = response['text']
+
+            def expect_restore(peer, owner, expected):
+                status, response = restore(peer, ctx, label, owner)
+                assert status == 200 and response['text'] == expected, 'greenfield restore mismatch'
+
+            expect_restore(second, 0, original)
+            expect_restore(second, 1, label)
+            route = '/v1/credentials/predecessors'
+            status, response = request(first, route, {}, owner=1, predecessor=0)
+            assert status == 200 and response['predecessor_count'] == 1, 'predecessor registration failed'
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                rotations = list(executor.map(lambda peer: request(peer, route, {}, owner=1, predecessor=0),
+                                              [first, second]))
+            assert all(status == 200 for status, _ in rotations), 'concurrent registration failed'
+            expect_restore(second, 1, label)
+            stop(first)
+            first = launch(0)
+            expect_restore(first, 0, original)
+            expect_restore(first, 1, label)
+            body = {'vault': {'context_id': ctx}}
+            verify = '/v1/vault/context/verify'
+            for peer in [first, second]:
+                status, result = request(peer, verify, body, owner=1)
+                assert status == 200 and result['predecessor_count'] == 1 and result['state'] == 'present'
+                assert result['lineage_revision'] == 3, 'concurrent rotation lost an update'
+            for change, repair in [
+                ('REVOKE UPDATE ON redact_tokens_v1.lineage FROM token_runtime',
+                 'GRANT UPDATE ON redact_tokens_v1.lineage TO token_runtime'),
+                ('ALTER TABLE redact_tokens_v1.lineage NO FORCE ROW LEVEL SECURITY',
+                 'ALTER TABLE redact_tokens_v1.lineage FORCE ROW LEVEL SECURITY'),
+                ("UPDATE redact_tokens_v1.configuration SET commitment=repeat('0',64)",
+                 f"UPDATE redact_tokens_v1.configuration SET commitment='{commitment}'")
+            ]:
+                sql(1, change)
+                assert request(first, '/readyz')[0] == 503, 'unsafe shard stayed ready'
+                sql(1, repair)
+                assert request(first, '/readyz')[0] == 200, 'shard failed recovery'
+            status, _ = request(second, route, {}, owner=0, predecessor=1)
+            assert status == 400, 'reverse edge did not reject a cycle'
+            status, _ = request(first, '/v1/vault/context', {'vault': {'context_id': ctx}},
+                                owner=1, method='DELETE')
+            assert status == 200, 'predecessor context erasure failed'
+            expect_restore(second, 0, label)
+            expect_restore(second, 1, label)
+            assert red(second, ctx, original)[0] == 410, 'erased predecessor context rebound'
+            assert request(second, verify, body, owner=1)[1]['verified'] is True
+            stop(first)
+            config['vault']['ttl_secs'] = 1
+            first = launch(0)
+            expiring = context()
+            status, response = red(first, expiring, original)
+            assert status == 200 and response['text'] != original
+            expired = response['text']
+            time.sleep(1.1)
+            assert restore(second, expiring, expired)[1]['text'] == expired
+            subject = 'key:' + hashlib.sha256(owners[0].encode()).hexdigest()
+            bound = hashlib.sha256((subject + '\0' + expiring).encode()).hexdigest()
+            inventory = work / 'inventory.jsonl'
+            inventory.write_text(json.dumps({'tenant': 'default', 'context': bound}) + '\n')
+            result = subprocess.run([str(root / 'target/debug/redact-gateway'), '--config',
+                                     str(work / f'beta-config-{len(logs)}.json'), 'maintain-token-store',
+                                     '--inventory', str(inventory), '--checkpoint', str(work / 'cursor')],
+                                    cwd=root, env=clean, text=True, capture_output=True, check=True)
+            assert json.loads(result.stdout.splitlines()[-1])['cleared'] == 1, 'expiry maintenance skipped active context'
+            assert sum(int(sql(index, "SELECT count(*) FROM redact_tokens_v1.entries WHERE sealed=''")
+                           ) for index in range(2)) == 1, 'expired reservation lost'
+            for index in range(2):
+                sql(index, 'UPDATE redact_tokens_v1.lineage SET revision=revision+1')
+            status, result = request(first, verify, body, owner=1)
+            assert status == 409 and result['error']['type'] == 'token_store_integrity', 'unauthenticated graph accepted'
+            for peer in [first, second]:
+                assert request(peer, '/readyz')[0] == 200, 'greenfield peer not ready without OpenBao'
+                stop(peer)
+            subprocess.run([*fixture, str(decisions)], cwd=root, env=env, check=True)
+            print('Synthetic Postgres-only acceptance passed (two gateways, no OpenBao)')
+            return
         for index, name in enumerate(routing[0]):
             sql(index, f"UPDATE redact_tokens_v1.configuration SET commitment='{commitment}',shard_id='{name}'")
         legacy = launch('legacy')
@@ -264,6 +395,8 @@ def exercise(root, work, env, sql):
         assert red(peers[1], concurrent_ctx, original)[0] == 410, 'retired identity rebound'
         for peer in peers:
             stop(peer)
+        assert owns_listener(broker, broker_port), 'disposable JetStream stopped during acceptance'
+        subprocess.run([*fixture, str(decisions)], cwd=root, env=env, check=True)
         assert not capture_overflow, 'OTLP capture budget exceeded'
         traces = b''.join(body for path, body in captured if path == '/v1/traces')
         metrics = b''.join(body for path, body in captured if path == '/v1/metrics')
@@ -287,7 +420,7 @@ def exercise(root, work, env, sql):
                    'checks': ['legacy-drain', 'identity-import', 'foreign-principal', 'concurrent-reuse',
                               'process-restart', 'logical-shard-outage-recovery', 'retire-no-rebind',
                               'otlp-http-traces-metrics', 'telemetry-canary-exclusion'],
-                   'otlp_requests': len(captured), 'otlp_bytes': capture_bytes, 'load': results}
+                   'ledger_records': decisions, 'otlp_requests': len(captured), 'otlp_bytes': capture_bytes, 'load': results}
         print('Synthetic two-process acceptance: ' + json.dumps(summary, sort_keys=True))
         if os.environ.get('TOKEN_STORE_BETA_OUTPUT'):
             with open(os.environ['TOKEN_STORE_BETA_OUTPUT'], 'w') as report:
@@ -305,5 +438,6 @@ def exercise(root, work, env, sql):
         sink.shutdown()
         sink.server_close()
         thread.join(timeout=3)
-        for index in range(2):
-            sql(index, "UPDATE redact_tokens_v1.configuration SET commitment=repeat('a',64),shard_id='synthetic-shard'")
+        if not greenfield:
+            for index in range(2):
+                sql(index, "UPDATE redact_tokens_v1.configuration SET commitment=repeat('a',64),shard_id='synthetic-shard'")

@@ -127,7 +127,9 @@ pub async fn build_authenticator(
 ) -> Result<Arc<dyn Authenticator>, AuthError> {
     match settings.mode {
         AuthMode::None => Ok(Arc::new(AllowAllAuthenticator)),
-        AuthMode::ApiKey => Ok(Arc::new(ApiKeyAuthenticator::new(&settings.api_keys))),
+        AuthMode::ApiKey => Ok(Arc::new(
+            ApiKeyAuthenticator::from_settings(settings).await?,
+        )),
         AuthMode::Oidc => {
             #[cfg(feature = "oidc")]
             {

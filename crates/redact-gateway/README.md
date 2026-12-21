@@ -17,6 +17,8 @@ Further reading:
 | Authentication | [docs/gateway/authentication.md](../../docs/gateway/authentication.md) |
 | OpenTelemetry traces and metrics | [docs/gateway/telemetry.md](../../docs/gateway/telemetry.md) |
 | Audit records | [docs/gateway/audit.md](../../docs/gateway/audit.md) |
+| JetStream and Redact CBOR | [Local example](../../docs/gateway/jetstream.md) |
+| Privacy operations | [OpenAPI](openapi.yaml) |
 | Docker, Compose, Kubernetes | [docs/gateway/deployment.md](../../docs/gateway/deployment.md) |
 | Streaming modes | [docs/gateway/streaming.md](../../docs/gateway/streaming.md) |
 
@@ -210,7 +212,7 @@ Every gateway knob uses the `CENSGATE_` prefix (one name per setting). The only 
 | `CENSGATE_NER_REQUIRED` | `false` | Fail startup if NER cannot load |
 | `CENSGATE_NER_SESSION_POOL` | `2` | Bounded ONNX session pool (cap 4). Same exported model; `try_lock` then block. |
 | `CENSGATE_NER_INTRA_THREADS` | `1` | ORT intra-op threads per session (cap 8) |
-| `CENSGATE_VAULT_BACKEND` | `off` | Token map backend: `off`, `memory`, or `vault_kv2` |
+| `CENSGATE_VAULT_BACKEND` | `off` | Token map backend: `off`, `memory`, `postgres` or legacy `vault_kv2` |
 | `CENSGATE_VAULT_ADDR` / `VAULT_ADDR` / `BAO_ADDR` | unset | KV v2 server address |
 | `CENSGATE_VAULT_AUTH` | `token` | `token` (local-dev) or `kubernetes` (token-map service / HPA) |
 | `CENSGATE_VAULT_TOKEN` / `VAULT_TOKEN` / `BAO_TOKEN` | unset | Static KV token (local-dev only) |
@@ -233,7 +235,10 @@ Every gateway knob uses the `CENSGATE_` prefix (one name per setting). The only 
 | `CENSGATE_OIDC_PROFILE_CLAIM` | unset | Claim for policy profile |
 | `CENSGATE_OIDC_JWKS_REFRESH_SECS` | `300` | JWKS refresh interval |
 | `CENSGATE_OIDC_LEEWAY_SECS` | `60` | Clock skew allowance |
-| `CENSGATE_AUDIT_EXPORT` | `off` | `off`, `stdout`, `file`, or `otlp` |
+| `CENSGATE_AUDIT_EXPORT` | `off` | `off`, `stdout`, `file`, `otlp` or `ledger` (required for indexed storage and explicit tenant mappings) |
+| `CENSGATE_LEDGER_URL` | unset | JetStream broker endpoint (direct TLS or mesh mTLS) |
+| `CENSGATE_LEDGER_NKEY_FILE` | unset | Workload NATS user seed file |
+| `CENSGATE_LEDGER_CA_FILE` | unset | Optional private CA file |
 | `CENSGATE_AUDIT_FILE` | unset | Path for the `file` sink |
 | `CENSGATE_AUDIT_QUEUE_CAPACITY` | `4096` | Bounded audit queue size |
 | `CENSGATE_TRACE_OPERATIONS` | `basic` | `off`, `basic`, or `detailed` |
@@ -252,8 +257,8 @@ redaction:   # stream_mode, stream_holdback_bytes, session_header, profile_heade
 packs:       # paths, disable_builtin
 ner:         # model_path, required
 vault:       # token map: backend, address, token, mount, path_prefix, namespace, ttl_secs, data_encryption_key
-auth:        # mode, api_keys, oidc: { … }
-audit:       # export, file_path, queue_capacity, include_entity_types
+auth:        # mode, api_keys or tenant_key_files, oidc: { … }
+audit:       # export, ledger: { url, tenants, nkey_file, mesh_mtls, ca_file }, file_path, queue_capacity, include_entity_types
 telemetry:   # operations, filter, genai_attributes
 policy:      # inline PolicySet  — mutually exclusive with policy_file
 policy_file: # path relative to this document
@@ -281,8 +286,8 @@ These are present-tense boundaries of the OSS runtime. Closing each gap is an op
 
 | Boundary | Operator responsibility |
 |----------|-------------------------|
-| Audit emission only | The gateway emits audit records (`stdout`, `file`, or OTLP logs). Durable and immutable retention is provided by the sink you point it at — for example an OpenTelemetry Collector writing to object storage with retention locks. See [`deploy/otel-collector.yaml`](../../deploy/otel-collector.yaml). |
-| Process-local token map | With the `memory` backend, the token map is process-local: tokens do not survive a restart or reach another replica. Use the `vault_kv2` backend (HashiCorp Vault or OpenBao) for shared state, and set the same `CENSGATE_TOKEN_DEK` on every replica. `off` and `memory` are not HashiCorp Vault. |
+| Audit emission only | The gateway publishes Redact records via JetStream or emits local/OTLP logs. Retention and proof of inclusion are separate responsibilities. |
+| Process-local token map | With `memory`, tokens do not survive a restart or reach another replica. Use [standalone PostgreSQL](../redact-token-store/README.md#standalone-postgresql) with a shared `CENSGATE_TOKEN_DEK` for new deployments. Legacy migration is a separate mode. |
 | Ephemeral sealing key | Without `CENSGATE_TOKEN_DEK`, the process generates an ephemeral key; tokens cannot be restored after a restart or by another replica. All-zero keys are refused at startup. |
 | Auth mode `none` | Inbound authentication is off by default and is only appropriate on a trusted network. Enable `api_key` or `oidc` before exposing the gateway on an untrusted edge. `/v1/restore` returns 403 in this mode. |
 | Profile header off | `allow_profile_header` defaults to false so unauthenticated callers cannot pick a weaker profile. An OIDC profile claim still selects a profile. |

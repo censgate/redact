@@ -86,7 +86,7 @@ jobs:
           key: nightly-msrv
 
       - name: Build with MSRV
-        run: cargo build --workspace --all-features
+        run: cargo build --locked --workspace --all-features
 
   # Fixed-time cargo-fuzz run per target (docs/testing.md#fuzzing). A crash,
   # timeout or OOM fails the job and uploads the reproducing input.

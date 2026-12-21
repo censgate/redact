@@ -4,7 +4,11 @@ The gateway emits audit records as structured events. Durable, immutable, or WOR
 
 Related: [telemetry](telemetry.md) · [configuration](configuration.md) · [deployment](deployment.md)
 
-## Event names
+For indexed or explicitly tenant-scoped service, use [JetStream](jetstream.md).
+It emits one tenant-bound CBOR decision rather than the log stages below.
+See [operator attestations](../../crates/redact-verify/README.md#detached-control-attestations) for verification boundaries.
+
+## Log event names
 
 | Name | When |
 |------|------|
@@ -37,7 +41,7 @@ Records never carry prompt text, completions, or entity **values**. Optional ent
 | `entity_counts` | object | Counts per entity type |
 | `blocked_entities` | string[] | Types that triggered block |
 | `content_sha256` | string? | SHA-256 of the **redacted** payload |
-| `upstream_status` | number? | Provider HTTP status |
+| `provider_status` | number? | Provider HTTP status |
 | `error_type` | string? | Low-cardinality error class |
 | `trace_id` | string? | Correlated trace |
 | `span_id` | string? | Correlated span |
@@ -61,7 +65,7 @@ Records never carry prompt text, completions, or entity **values**. Optional ent
   "entity_counts": {"EMAIL_ADDRESS": 1},
   "blocked_entities": [],
   "content_sha256": "c5c6a42ac1b14d09df035a98d226a849e72a59a92b34b7ac76b5485861fbcdcf",
-  "upstream_status": 200,
+  "provider_status": 200,
   "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
   "span_id": "00f067aa0ba902b7"
 }
@@ -75,6 +79,7 @@ Records never carry prompt text, completions, or entity **values**. Optional ent
 | Stdout | `stdout` | One JSON object per line on standard output |
 | File | `file` | Append JSON lines to `CENSGATE_AUDIT_FILE` / `audit.file_path` (reopens after rotation) |
 | OTLP | `otlp` | OpenTelemetry log records via the process logger provider |
+| JetStream | `ledger` | Deterministic Redact CBOR |
 
 ```bash
 export CENSGATE_AUDIT_EXPORT=stdout
@@ -93,11 +98,11 @@ Emission is asynchronous:
 
 1. The request path enqueues the record on a bounded channel (`queue_capacity`, default `4096`).
 2. A background worker drains the queue and calls the sink.
-3. Sink failures retry up to three times with exponential backoff (10 ms, 20 ms, 40 ms).
+3. Transient failures get three attempts total, with 10 ms and 20 ms pauses. Permanent configuration or encoding failures are not retried.
 4. If the queue is **full**, the record is **dropped**, a drop counter increments, and a rate-limited warning is logged (first drop and every 100 thereafter). The HTTP request is never blocked on audit I/O.
-5. Dropped counts are exported as metric `redact.gateway.audit.records_dropped`.
+5. Queue losses and failed deliveries are counted once in `redact.gateway.audit.records_dropped`. The `ledger` export queues records per tenant and publishes can complete out of order.
 
-Under sustained overload, prefer a larger queue and a durable OTLP collector pipeline rather than relying on the in-process buffer alone.
+Under sustained overload, investigate downstream throughput and reconcile lost records. A larger queue cannot solve a sustained rate mismatch. OTLP is a separate log export mode, not a fallback for the `ledger` export.
 
 ## Building a durable pipeline
 

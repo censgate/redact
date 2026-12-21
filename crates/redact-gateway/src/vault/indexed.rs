@@ -1,9 +1,14 @@
 //! Authenticated gateway adapter for bounded token-store operations.
-use super::{CredentialLineage, LineagePersistError, TokenMapError, TokenMapStore};
+use super::{
+    register_direct_predecessor, subject_closure, CredentialLineage, LineagePersistError,
+    TenantLineageGraph, TokenMapError, TokenMapStore,
+};
 use crate::redact::token::{Dek, TokenMapping};
+use redact_token_store::postgres::{LineageStore, Postgres, ShardedPostgres};
 use redact_token_store::{
     ContextState, Error, LegacyValue, Scope, TokenStore, Vault, MAX_BATCH, MAX_RESPONSE_BYTES,
 };
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
@@ -18,32 +23,64 @@ static REFERENCES: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\[[A-Z][A-Z0-9_]*_[0-9]+\]").expect("static token expression")
 });
 
+fn connection_options(url: &str) -> Result<PgConnectOptions, TokenMapError> {
+    let options = url
+        .parse::<PgConnectOptions>()
+        .map_err(|_| failure(Error::Invalid))?;
+    let local = options
+        .get_host()
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback());
+    if options.get_socket().is_some()
+        || (!local && !matches!(options.get_ssl_mode(), PgSslMode::VerifyFull))
+    {
+        return Err(failure(Error::Invalid));
+    }
+    Ok(options.extra_float_digits(None))
+}
+
 /// Build bounded shard pools and validate their operator-installed generation.
+///
+/// # Errors
+/// Rejects inconsistent storage modes, invalid settings, unsafe connections,
+/// unavailable databases and mismatched generations.
 pub async fn build(
     settings: &crate::config::IndexedTokenSettings,
-    source: Arc<dyn TokenMapStore>,
+    source: Option<Arc<dyn TokenMapStore>>,
     dek: Arc<Dek>,
     ttl_secs: u64,
 ) -> Result<IndexedStore, TokenMapError> {
     let routing = serde_json::to_vec(&(&settings.shard_ids, &settings.ownership))
         .map_err(|_| failure(Error::Invalid))?;
-    let commitment = Vault::configuration_commitment(&dek.token_store_key(), &routing);
+    if settings.legacy_writers_drained != source.is_some() || ttl_secs == 0 {
+        return Err(failure(Error::Invalid));
+    }
+    let commitment = if source.is_some() {
+        Vault::configuration_commitment(&dek.token_store_key(), &routing)
+    } else {
+        Vault::greenfield_commitment(&dek.token_store_key(), &routing)
+    };
     let mut shards = Vec::new();
     for (id, env_name) in settings.shard_ids.iter().zip(&settings.connection_env) {
         let url = std::env::var(env_name).map_err(unavailable)?;
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(16)
             .acquire_timeout(Duration::from_secs(2))
-            .connect(&url)
+            .connect_with(connection_options(&url)?)
             .await
             .map_err(unavailable)?;
-        let shard = redact_token_store::postgres::Postgres::new(pool)
-            .await
-            .map_err(failure)?;
-        shard
-            .verify_configuration(&commitment, id)
-            .await
-            .map_err(failure)?;
+        let shard = if source.is_some() {
+            let shard = Postgres::new(pool).await.map_err(failure)?;
+            shard
+                .verify_configuration(&commitment, id)
+                .await
+                .map_err(failure)?;
+            shard
+        } else {
+            Postgres::standalone(pool, commitment.clone(), id.clone())
+                .await
+                .map_err(failure)?
+        };
         shards.push(Arc::new(shard));
     }
     let ownership: [usize; 256] = settings
@@ -51,16 +88,25 @@ pub async fn build(
         .clone()
         .try_into()
         .map_err(|_| failure(Error::Invalid))?;
-    let target =
-        redact_token_store::postgres::ShardedPostgres::new(shards, ownership).map_err(failure)?;
-    IndexedStore::new(Arc::new(target), source, dek, Duration::from_secs(ttl_secs))
+    let target = Arc::new(ShardedPostgres::new(shards, ownership).map_err(failure)?);
+    let retention = Duration::from_secs(ttl_secs);
+    if let Some(source) = source {
+        return IndexedStore::new(target, source, dek, retention);
+    }
+    let lineage = LineageStore::new(target.clone(), &dek.token_store_key()).map_err(failure)?;
+    IndexedStore::assemble(
+        target,
+        Authority::Postgres(Box::new(lineage)),
+        dek,
+        retention,
+    )
 }
 
 /// Expiry-maintenance eligibility of one authorized context. Carries no
 /// identifiers so it is safe to record as a telemetry outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaintenanceState {
-    /// Imported with legacy cleanup complete: expiry maintenance may run.
+    /// Active in standalone mode or imported with legacy cleanup complete.
     Eligible,
     /// Imported but legacy cleanup is unfinished; the request path owns it.
     CleanupPending,
@@ -70,12 +116,15 @@ pub enum MaintenanceState {
     NotImported,
 }
 
-/// Purpose-built token store with a fenced legacy source and durable lineage.
-/// All writers to the source must support freezing before constructing this
-/// adapter. Existing processes must be drained before migration is enabled.
+enum Authority {
+    Postgres(Box<LineageStore>),
+    Migration(Arc<dyn TokenMapStore>),
+}
+
+/// Indexed token storage with one generation-bound credential authority.
 pub struct IndexedStore {
     vault: Vault,
-    source: Arc<dyn TokenMapStore>,
+    authority: Authority,
     dek: Arc<Dek>,
     retention: Duration,
     backend: &'static str,
@@ -152,6 +201,14 @@ impl IndexedStore {
         let scope = self.scope(tenant, context)?;
         Ok(
             match self.vault.context_state(&scope).await.map_err(failure)? {
+                ContextState::Active if matches!(self.authority, Authority::Postgres(_)) => {
+                    MaintenanceState::Eligible
+                }
+                ContextState::Imported { .. }
+                    if matches!(self.authority, Authority::Postgres(_)) =>
+                {
+                    return Err(failure(Error::Integrity))
+                }
                 ContextState::Imported {
                     legacy_clean: true, ..
                 } => MaintenanceState::Eligible,
@@ -161,16 +218,13 @@ impl IndexedStore {
                 } => MaintenanceState::CleanupPending,
                 ContextState::Retired => MaintenanceState::Retired,
                 ContextState::Absent => MaintenanceState::NotImported,
-                // The gateway only creates contexts through import; a directly
-                // active context is outside this adapter's lineage contract.
                 ContextState::Active => return Err(failure(Error::Integrity)),
             },
         )
     }
     /// Maintenance worker entry point for an authorized subject-bound context.
     /// Clears at most `limit` expired ciphertexts; identity reservations remain.
-    /// Only already imported contexts whose legacy cleanup completed are
-    /// eligible: other states fail closed instead of starting a migration.
+    /// Never starts a migration or cleans a pending source.
     /// Retry bounded batches until zero.
     pub async fn purge_expired(
         &self,
@@ -205,11 +259,19 @@ impl IndexedStore {
         if retention.is_zero() || source.backend_name() == "off" || source.indexed().is_some() {
             return Err(failure(Error::Invalid));
         }
+        Self::assemble(target, Authority::Migration(source), dek, retention)
+    }
+    fn assemble(
+        target: Arc<dyn TokenStore>,
+        authority: Authority,
+        dek: Arc<Dek>,
+        retention: Duration,
+    ) -> Result<Self, TokenMapError> {
         let backend = target.backend();
         Ok(Self {
             vault: Vault::new(target, dek.token_store_key(), 64, Duration::from_secs(10))
                 .map_err(failure)?,
-            source,
+            authority,
             dek,
             retention,
             backend,
@@ -222,6 +284,9 @@ impl IndexedStore {
     }
     async fn prepare(&self, tenant: &str, context: &str) -> Result<Scope, TokenMapError> {
         let scope = self.scope(tenant, context)?;
+        let Authority::Migration(legacy) = &self.authority else {
+            return Ok(scope);
+        };
         let source = match self.vault.context_state(&scope).await.map_err(failure)? {
             ContextState::Imported {
                 legacy_clean: true, ..
@@ -233,7 +298,7 @@ impl IndexedStore {
             } => source,
             ContextState::Active => return Err(failure(Error::Integrity)),
             ContextState::Absent => {
-                let frozen = self.source.freeze(tenant, context).await;
+                let frozen = legacy.freeze(tenant, context).await;
                 // A peer can import and destroy the frozen source after our
                 // initial Absent read. Its committed target lifecycle is now
                 // authoritative; never re-import the cleared source as empty.
@@ -282,7 +347,7 @@ impl IndexedStore {
                 }
             }
         };
-        self.source
+        legacy
             .clear_frozen(tenant, context)
             .await
             .map_err(source_failure)?;
@@ -292,6 +357,50 @@ impl IndexedStore {
             .map_err(failure)?;
         Ok(scope)
     }
+    async fn graph(
+        &self,
+        store: &LineageStore,
+        tenant: &str,
+    ) -> Result<(Scope, i64, TenantLineageGraph), TokenMapError> {
+        let scope = self
+            .vault
+            .scope(tenant, "gateway-lineage-v1", "graph")
+            .map_err(failure)?;
+        let (revision, bytes) = store.load(&scope).await.map_err(failure)?;
+        let graph = bytes
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|_| failure(Error::Integrity))?
+            .unwrap_or_default();
+        Ok((scope, revision, graph))
+    }
+
+    async fn edit_graph<T>(
+        &self,
+        store: &LineageStore,
+        tenant: &str,
+        edit: impl Fn(&mut TenantLineageGraph) -> Result<T, super::LineageRegisterError>,
+    ) -> Result<T, LineagePersistError> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for _ in 0..8 {
+                let (scope, revision, mut graph) = self.graph(store, tenant).await?;
+                let result = edit(&mut graph)?;
+                let bytes = serde_json::to_vec(&graph).map_err(|_| failure(Error::Integrity))?;
+                if store
+                    .compare_and_set(&scope, revision, &bytes)
+                    .await
+                    .map_err(failure)?
+                {
+                    return Ok(result);
+                }
+            }
+            Err(failure(Error::Busy).into())
+        })
+        .await
+        .map_err(unavailable)?
+    }
+
     /// Atomically assign durable identities to request-local placeholders.
     pub async fn commit(
         &self,
@@ -401,11 +510,14 @@ impl TokenMapStore for IndexedStore {
             .retire(&self.scope(tenant, context)?)
             .await
             .map_err(failure)?;
-        self.source
+        let Authority::Migration(source) = &self.authority else {
+            return Ok(());
+        };
+        source
             .fence_for_erasure(tenant, context)
             .await
             .map_err(source_failure)?;
-        self.source
+        source
             .clear_frozen(tenant, context)
             .await
             .map_err(source_failure)
@@ -417,25 +529,13 @@ impl TokenMapStore for IndexedStore {
             .await
             .map_err(failure)?;
         if state == ContextState::Absent {
-            return self
-                .source
-                .exists(tenant, context)
-                .await
-                .map_err(source_failure);
+            let Authority::Migration(source) = &self.authority else {
+                return Ok(false);
+            };
+            return source.exists(tenant, context).await.map_err(source_failure);
         }
         if state == ContextState::Retired {
-            self.vault
-                .retire(&self.scope(tenant, context)?)
-                .await
-                .map_err(failure)?;
-            self.source
-                .fence_for_erasure(tenant, context)
-                .await
-                .map_err(source_failure)?;
-            self.source
-                .clear_frozen(tenant, context)
-                .await
-                .map_err(source_failure)?;
+            self.purge(tenant, context).await?;
         }
         Ok(state != ContextState::Retired)
     }
@@ -444,7 +544,20 @@ impl TokenMapStore for IndexedStore {
         tenant: &str,
         subject: &str,
     ) -> Result<CredentialLineage, TokenMapError> {
-        self.source.get_lineage(tenant, subject).await
+        match &self.authority {
+            Authority::Migration(source) => source.get_lineage(tenant, subject).await,
+            Authority::Postgres(store) => {
+                let (_, _, graph) =
+                    tokio::time::timeout(Duration::from_secs(10), self.graph(store, tenant))
+                        .await
+                        .map_err(unavailable)??;
+                Ok(CredentialLineage {
+                    predecessors: subject_closure(&graph, subject)
+                        .map_err(|_| failure(Error::Integrity))?,
+                    revision: graph.subjects.get(subject).map_or(0, |row| row.revision),
+                })
+            }
+        }
     }
     async fn put_lineage(
         &self,
@@ -452,7 +565,22 @@ impl TokenMapStore for IndexedStore {
         subject: &str,
         lineage: &CredentialLineage,
     ) -> Result<(), TokenMapError> {
-        self.source.put_lineage(tenant, subject, lineage).await
+        match &self.authority {
+            Authority::Migration(source) => source.put_lineage(tenant, subject, lineage).await,
+            Authority::Postgres(store) => self
+                .edit_graph(store, tenant, |graph| {
+                    graph.subjects.insert(subject.to_owned(), lineage.clone());
+                    for name in graph.subjects.keys() {
+                        subject_closure(graph, name)?;
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|err| match err {
+                    LineagePersistError::Store(error) => error,
+                    LineagePersistError::Register(_) => failure(Error::Invalid),
+                }),
+        }
     }
     async fn register_predecessor(
         &self,
@@ -460,14 +588,25 @@ impl TokenMapStore for IndexedStore {
         current: &str,
         previous: &str,
     ) -> Result<CredentialLineage, LineagePersistError> {
-        self.source
-            .register_predecessor(tenant, current, previous)
-            .await
+        match &self.authority {
+            Authority::Migration(source) => {
+                source.register_predecessor(tenant, current, previous).await
+            }
+            Authority::Postgres(store) => {
+                self.edit_graph(store, tenant, |graph| {
+                    register_direct_predecessor(graph, current, previous)
+                })
+                .await
+            }
+        }
     }
     async fn health(&self) -> Result<(), TokenMapError> {
         tokio::time::timeout(Duration::from_secs(2), async {
             self.vault.health().await.map_err(failure)?;
-            self.source.health().await.map_err(source_failure)
+            if let Authority::Migration(source) = &self.authority {
+                source.health().await.map_err(source_failure)?;
+            }
+            Ok(())
         })
         .await
         .map_err(|_| failure(Error::Unavailable))?
@@ -495,6 +634,21 @@ pub fn replace_payload(value: &mut serde_json::Value, replacements: &HashMap<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_postgres_requires_verified_tls() {
+        for mode in ["disable", "prefer", "require", "verify-ca"] {
+            assert!(
+                connection_options(&format!("postgres://db.internal/app?sslmode={mode}")).is_err()
+            );
+        }
+        assert!(connection_options("postgres://db.internal/app?sslmode=verify-full").is_ok());
+        assert!(connection_options("postgres://127.0.0.1/app?sslmode=disable").is_ok());
+        assert!(
+            connection_options("postgres://127.0.0.1/app?host=db.internal&sslmode=disable")
+                .is_err()
+        );
+    }
 
     #[test]
     fn source_history_remains_distinct_from_integrity_and_dependency_failures() {

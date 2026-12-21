@@ -362,6 +362,7 @@ async fn audit_include_entity_types_false_omits_list() {
 async fn audit_full_queue_drops_and_reports_count() {
     let settings = AuditSettings {
         export: AuditExport::Stdout,
+        ledger: Default::default(),
         file_path: None,
         queue_capacity: 1,
         include_entity_types: true,

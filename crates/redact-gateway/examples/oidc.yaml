@@ -39,7 +39,11 @@ auth:
     leeway_secs: 60
 
 audit:
-  export: stdout
+  export: ledger
+  ledger:
+    url: tls://nats.example.com:4222
+    tenants: [demo]
+    nkey_file: /run/secrets/redact.seed
   include_entity_types: true
 
 telemetry:

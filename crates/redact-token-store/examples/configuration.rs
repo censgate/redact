@@ -20,9 +20,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key: [u8; 32] = bytes
         .try_into()
         .map_err(|_| "root key must have 32 bytes")?;
-    println!(
-        "{}",
-        redact_token_store::Vault::configuration_commitment(&key, &serde_json::to_vec(&routing)?)
-    );
+    let routing = serde_json::to_vec(&routing)?;
+    let commitment = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => redact_token_store::Vault::configuration_commitment(&key, &routing),
+        [mode] if mode == "--greenfield" => {
+            redact_token_store::Vault::greenfield_commitment(&key, &routing)
+        }
+        _ => return Err("usage: configuration [--greenfield]".into()),
+    };
+    println!("{commitment}");
     Ok(())
 }
