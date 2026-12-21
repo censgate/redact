@@ -61,7 +61,7 @@ The subject is `key:` plus the full SHA-256 hex of the key. Shared `api_keys` al
 
 The gateway validates:
 
-- Signature against JWKS (RS256/384/512, ES256/384; `alg: none` rejected)
+- Signature against JWKS (RS256/384/512, ES256/384, EdDSA; `alg: none` rejected)
 - `iss` against the configured issuer
 - Non-empty `sub` (required — subjectless tokens are rejected)
 - `exp` (with `leeway_secs` clock skew)

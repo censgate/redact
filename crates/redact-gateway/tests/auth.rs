@@ -263,6 +263,47 @@ mod oidc_tests {
         serde_json::to_value(jwk).unwrap()
     }
 
+    fn ed25519_encoding_key(seed: [u8; 32]) -> EncodingKey {
+        use ed25519_dalek::pkcs8::EncodePrivateKey;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let der = signing.to_pkcs8_der().expect("pkcs8 ed25519");
+        EncodingKey::from_ed_der(der.as_bytes())
+    }
+
+    fn ed25519_jwk(seed: [u8; 32], kid: &str) -> Value {
+        let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+        json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "alg": "EdDSA",
+            "use": "sig",
+            "kid": kid,
+            "x": base64_url_encode(signing.verifying_key().as_bytes()),
+        })
+    }
+
+    fn mint_eddsa(seed: [u8; 32], kid: &str, claims: &Claims) -> String {
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.kid = Some(kid.to_string());
+        encode(&header, claims, &ed25519_encoding_key(seed)).expect("encode eddsa jwt")
+    }
+
+    fn glovebox_claims(issuer: &str, tenant_id: &str) -> Claims {
+        Claims {
+            sub: "usr_01".to_string(),
+            iss: issuer.to_string(),
+            aud: Some("gateway".to_string()),
+            exp: now() + 3600,
+            nbf: Some(now() - 10),
+            scope: None,
+            scp: None,
+            tid: None,
+            tenant: None,
+            tenant_id: Some(tenant_id.to_string()),
+            profile: None,
+        }
+    }
+
     #[derive(Serialize)]
     struct Claims {
         sub: String,
@@ -568,6 +609,52 @@ mod oidc_tests {
         claims.tid = Some("tenant-a".to_string());
         claims.tenant_id = Some("tenant-b".to_string());
         let token = mint(&rsa_private_pem_1(), "test-key-1", &claims);
+        let err = auth
+            .authenticate(&bearer_headers(&token))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::Invalid(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn oidc_accepts_glovebox_eddsa_passport_with_tenant_id() {
+        let seed = [7u8; 32];
+        let mock = spawn_mock_issuer(vec![ed25519_jwk(seed, "glovebox-1")]).await;
+        let mut settings = oidc_settings(&mock.issuer());
+        settings.required_scopes.clear();
+        let auth = OidcAuthenticator::new(&settings).unwrap();
+
+        let token = mint_eddsa(
+            seed,
+            "glovebox-1",
+            &glovebox_claims(&mock.issuer(), "tenant-a"),
+        );
+        let ctx = auth.authenticate(&bearer_headers(&token)).await.unwrap();
+        assert_eq!(ctx.mode, "oidc");
+        assert_eq!(ctx.subject.as_deref(), Some("usr_01"));
+        assert_eq!(ctx.tenant, "tenant-a");
+
+        let other = mint_eddsa(
+            seed,
+            "glovebox-1",
+            &glovebox_claims(&mock.issuer(), "tenant-b"),
+        );
+        let other_ctx = auth.authenticate(&bearer_headers(&other)).await.unwrap();
+        assert_eq!(other_ctx.tenant, "tenant-b");
+        assert_ne!(ctx.tenant, other_ctx.tenant);
+    }
+
+    #[tokio::test]
+    async fn oidc_eddsa_passport_missing_tenant_is_refused() {
+        let seed = [7u8; 32];
+        let mock = spawn_mock_issuer(vec![ed25519_jwk(seed, "glovebox-1")]).await;
+        let mut settings = oidc_settings(&mock.issuer());
+        settings.required_scopes.clear();
+        let auth = OidcAuthenticator::new(&settings).unwrap();
+
+        let mut claims = glovebox_claims(&mock.issuer(), "tenant-a");
+        claims.tenant_id = None;
+        let token = mint_eddsa(seed, "glovebox-1", &claims);
         let err = auth
             .authenticate(&bearer_headers(&token))
             .await

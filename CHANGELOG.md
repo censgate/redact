@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OIDC tenant mapping now reads passport `tenant_id` when `auth.oidc.tenant_claim`
   is unset. Tokens that omit a tenant, or that carry disagreeing tenant claims,
   are refused instead of sharing the `default` partition.
+- OIDC now verifies EdDSA JWTs, including Glovebox passports whose JWKS keys
+  are OKP Ed25519.
 - Mask anonymizer: `mask_start_chars + mask_end_chars` no longer overflows.
   Reveal counts whose sum exceeds `usize::MAX` (for example a redact-api
   request with `mask_start_chars: 18446744073709551615`) hung release builds;

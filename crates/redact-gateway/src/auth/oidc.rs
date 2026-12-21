@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
-use jsonwebtoken::jwk::{AlgorithmParameters, Jwk, JwkSet};
+use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve, Jwk, JwkSet};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use serde_json::Value;
@@ -20,12 +20,15 @@ use crate::config::OidcSettings;
 use super::{bearer_token, AuthContext, AuthError, Authenticator};
 
 /// Algorithms accepted for inbound OIDC access tokens.
+///
+/// Glovebox passports are EdDSA JWTs. RSA and ECDSA remain for other issuers.
 const SUPPORTED_ALGS: &[Algorithm] = &[
     Algorithm::RS256,
     Algorithm::RS384,
     Algorithm::RS512,
     Algorithm::ES256,
     Algorithm::ES384,
+    Algorithm::EdDSA,
 ];
 
 /// Minimum gap between forced JWKS refreshes triggered by unknown `kid`s.
@@ -388,10 +391,10 @@ fn ensure_alg_matches_key(alg: Algorithm, jwk: &Jwk) -> Result<(), AuthError> {
         AlgorithmParameters::EllipticCurve(_) => {
             matches!(alg, Algorithm::ES256 | Algorithm::ES384)
         }
-        AlgorithmParameters::OctetKey(_)
-        | AlgorithmParameters::OctetKeyPair(_)
-        | AlgorithmParameters::Other(_)
-        | _ => false,
+        AlgorithmParameters::OctetKeyPair(params) => {
+            alg == Algorithm::EdDSA && params.curve == EllipticCurve::Ed25519
+        }
+        AlgorithmParameters::OctetKey(_) | AlgorithmParameters::Other(_) | _ => false,
     };
 
     if !key_family_ok {
