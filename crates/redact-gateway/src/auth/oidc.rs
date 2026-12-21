@@ -310,13 +310,33 @@ impl OidcAuthenticator {
 
     fn resolve_tenant(&self, claims: &TokenClaims) -> Result<String, AuthError> {
         if let Some(name) = &self.tenant_claim {
-            return string_claim(&claims.extra, name)
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| AuthError::Invalid("required tenant claim missing".into()));
+            let configured = tenant_claim_value(&claims.extra, name)
+                .ok_or_else(|| AuthError::Invalid("required tenant claim missing".into()))?;
+            // A passport `tenant_id` must not disagree with the configured claim.
+            if name != "tenant_id" {
+                if let Some(passport) = tenant_claim_value(&claims.extra, "tenant_id") {
+                    if passport != configured {
+                        return Err(AuthError::Invalid("conflicting tenant claims".into()));
+                    }
+                }
+            }
+            return Ok(configured);
         }
-        Ok(string_claim(&claims.extra, "tid")
-            .or_else(|| string_claim(&claims.extra, "tenant"))
-            .unwrap_or_else(|| "default".to_string()))
+
+        let mut resolved: Option<String> = None;
+        for name in ["tenant_id", "tid", "tenant"] {
+            let Some(value) = tenant_claim_value(&claims.extra, name) else {
+                continue;
+            };
+            match &resolved {
+                Some(existing) if existing != &value => {
+                    return Err(AuthError::Invalid("conflicting tenant claims".into()));
+                }
+                Some(_) => {}
+                None => resolved = Some(value),
+            }
+        }
+        resolved.ok_or_else(|| AuthError::Invalid("required tenant claim missing".into()))
     }
 
     fn resolve_profile(&self, claims: &TokenClaims) -> Option<String> {
@@ -398,6 +418,12 @@ fn string_claim(extra: &serde_json::Map<String, Value>, name: &str) -> Option<St
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         _ => None,
     }
+}
+
+fn tenant_claim_value(extra: &serde_json::Map<String, Value>, name: &str) -> Option<String> {
+    string_claim(extra, name)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 #[derive(Debug, Deserialize)]

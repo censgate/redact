@@ -281,6 +281,8 @@ mod oidc_tests {
         #[serde(skip_serializing_if = "Option::is_none")]
         tenant: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        tenant_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
     }
 
@@ -308,6 +310,7 @@ mod oidc_tests {
             scp: None,
             tid: Some("tenant-a".to_string()),
             tenant: None,
+            tenant_id: None,
             profile: Some("strict".to_string()),
         }
     }
@@ -492,6 +495,84 @@ mod oidc_tests {
         let ctx = auth.authenticate(&bearer_headers(&token)).await.unwrap();
         assert_eq!(ctx.tenant, "from-tenant-claim");
         assert_eq!(ctx.profile.as_deref(), Some("hipaa"));
+    }
+
+    #[tokio::test]
+    async fn oidc_passport_tenant_id_does_not_fall_back_to_default() {
+        let jwk = public_jwk(&rsa_private_pem_1(), "test-key-1");
+        let mock = spawn_mock_issuer(vec![jwk]).await;
+        let auth = OidcAuthenticator::new(&oidc_settings(&mock.issuer())).unwrap();
+
+        let mut claims = base_claims(&mock.issuer());
+        claims.tid = None;
+        claims.tenant = None;
+        claims.tenant_id = Some("tenant-a".to_string());
+        let token = mint(&rsa_private_pem_1(), "test-key-1", &claims);
+        let ctx = auth.authenticate(&bearer_headers(&token)).await.unwrap();
+        assert_eq!(
+            ctx.tenant, "tenant-a",
+            "passport tenant_id must select the tenant partition"
+        );
+
+        claims.tenant_id = Some("tenant-b".to_string());
+        let other = mint(&rsa_private_pem_1(), "test-key-1", &claims);
+        let other_ctx = auth.authenticate(&bearer_headers(&other)).await.unwrap();
+        assert_eq!(other_ctx.tenant, "tenant-b");
+        assert_ne!(ctx.tenant, other_ctx.tenant);
+    }
+
+    #[tokio::test]
+    async fn oidc_missing_tenant_is_refused() {
+        let jwk = public_jwk(&rsa_private_pem_1(), "test-key-1");
+        let mock = spawn_mock_issuer(vec![jwk]).await;
+        let auth = OidcAuthenticator::new(&oidc_settings(&mock.issuer())).unwrap();
+
+        let mut claims = base_claims(&mock.issuer());
+        claims.tid = None;
+        claims.tenant = None;
+        claims.tenant_id = None;
+        let token = mint(&rsa_private_pem_1(), "test-key-1", &claims);
+        let err = auth
+            .authenticate(&bearer_headers(&token))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::Invalid(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn oidc_conflicting_tenant_claims_are_refused() {
+        let jwk = public_jwk(&rsa_private_pem_1(), "test-key-1");
+        let mock = spawn_mock_issuer(vec![jwk]).await;
+        let auth = OidcAuthenticator::new(&oidc_settings(&mock.issuer())).unwrap();
+
+        let mut claims = base_claims(&mock.issuer());
+        claims.tid = Some("tenant-a".to_string());
+        claims.tenant_id = Some("tenant-b".to_string());
+        let token = mint(&rsa_private_pem_1(), "test-key-1", &claims);
+        let err = auth
+            .authenticate(&bearer_headers(&token))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::Invalid(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn oidc_configured_tenant_claim_must_match_passport_tenant_id() {
+        let jwk = public_jwk(&rsa_private_pem_1(), "test-key-1");
+        let mock = spawn_mock_issuer(vec![jwk]).await;
+        let mut settings = oidc_settings(&mock.issuer());
+        settings.tenant_claim = Some("tid".to_string());
+        let auth = OidcAuthenticator::new(&settings).unwrap();
+
+        let mut claims = base_claims(&mock.issuer());
+        claims.tid = Some("tenant-a".to_string());
+        claims.tenant_id = Some("tenant-b".to_string());
+        let token = mint(&rsa_private_pem_1(), "test-key-1", &claims);
+        let err = auth
+            .authenticate(&bearer_headers(&token))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::Invalid(_)), "{err:?}");
     }
 
     #[tokio::test]
