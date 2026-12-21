@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [JetStream audit export](docs/gateway/jetstream.md). Configure the broker
   before upgrading. Explicit OIDC tenant claims no longer fall back. Public
   settings and gateway state have new fields; use defaults or the server builder.
+- **OIDC upgrade:** If you already set `auth.oidc.tenant_claim`, stdout and
+  OTLP audit exports no longer start. Before upgrading, provision a JetStream
+  stream for each tenant, set `audit.export: ledger`, configure `audit.ledger.url`
+  and `audit.ledger.tenants`, and enable audience validation.
 - Preserve the [privacy API](crates/redact-gateway/openapi.yaml) routes. Bound multi-tenant
   work before storage and run scalar redaction on a bounded blocking pool.
 

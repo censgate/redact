@@ -31,6 +31,11 @@ pub(super) enum Frame {
     Pong,
     /// A successful command response or an asynchronous INFO update.
     Other,
+    /// The broker denied publication to a literal subject.
+    PublishDenied {
+        /// Subject for the denied publication.
+        subject: String,
+    },
     /// A message on the acknowledgment subscription.
     Ack {
         /// Reply inbox, used to correlate the acknowledgment.
@@ -89,10 +94,19 @@ pub(super) async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> io::R
     match operation {
         "INFO" => parse_info(arguments).map(|_| Frame::Other),
         "MSG" | "HMSG" => read_ack(reader, arguments, operation == "HMSG").await,
-        "-ERR" => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "ledger broker reported a protocol error",
-        )),
+        "-ERR" => match arguments
+            .strip_prefix("'Permissions Violation for Publish to \"")
+            .and_then(|value| value.strip_suffix("\"'"))
+            .filter(|subject| valid_subject(subject) && !subject.contains(['"', '\\']))
+        {
+            Some(subject) => Ok(Frame::PublishDenied {
+                subject: subject.to_owned(),
+            }),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "ledger broker reported a protocol error",
+            )),
+        },
         _ => Err(invalid_frame()),
     }
 }
@@ -334,6 +348,64 @@ mod tests {
             );
             assert_eq!(read_frame(&mut reader).await.unwrap(), Frame::Pong);
         }
+    }
+
+    #[tokio::test]
+    async fn publish_denial_preserves_following_frames() {
+        let input = b"-ERR 'Permissions Violation for Publish to \"ledger.records\"'\r\nPING\r\nMSG _INBOX.reply 1 27\r\n{\"stream\":\"LEDGER\",\"seq\":1}\r\nPONG\r\n";
+        let mut reader = BufReader::with_capacity(3, input.as_slice());
+        assert_eq!(
+            read_frame(&mut reader).await.unwrap(),
+            Frame::PublishDenied {
+                subject: "ledger.records".into(),
+            },
+        );
+        assert_eq!(read_frame(&mut reader).await.unwrap(), Frame::Ping);
+        assert_eq!(
+            read_frame(&mut reader).await.unwrap(),
+            Frame::Ack {
+                subject: "_INBOX.reply".into(),
+                accepted: true,
+            },
+        );
+        assert_eq!(read_frame(&mut reader).await.unwrap(), Frame::Pong);
+    }
+
+    #[tokio::test]
+    async fn malformed_publish_denials_fail_closed() {
+        for subject in [
+            "",
+            ".ledger",
+            "ledger.",
+            "ledger..records",
+            "ledger.*",
+            "ledger.>",
+            "ledger records",
+            "ledger\\\"records",
+            "ledger\"records",
+        ] {
+            let input = format!("-ERR 'Permissions Violation for Publish to \"{subject}\"'\r\n");
+            let error = read_frame(&mut input.as_bytes()).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), "ledger broker reported a protocol error");
+        }
+        for input in [
+            "-ERR 'Permissions Violation for Publish to \"peer-secret\"' extra\r\n",
+            "-ERR 'Permissions Violation for Publish to \"peer-secret\"\r\n",
+            "-ERR Permissions Violation for Publish to \"peer-secret\"\r\n",
+            "-ERR 'Permissions Violation for Subscription to \"peer-secret\"'\r\n",
+            "-ERR 'Authorization Violation'\r\n",
+            "-ERR 'Parser Error'\r\n",
+        ] {
+            let error = read_frame(&mut input.as_bytes()).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!error.to_string().contains("peer-secret"));
+        }
+        let input = format!(
+            "-ERR 'Permissions Violation for Publish to \"{}\"'\r\n",
+            "x".repeat(MAX_TOKEN_BYTES + 1)
+        );
+        assert!(read_frame(&mut input.as_bytes()).await.is_err());
     }
 
     #[tokio::test]

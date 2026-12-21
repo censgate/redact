@@ -5,11 +5,12 @@ use std::{collections::HashMap, io, path::Path, sync::Arc};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use futures_util::{stream, StreamExt};
 use nkeys::{KeyPair, KeyPairType};
+use rand::RngExt as _;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
     sync::{mpsc, oneshot},
-    time::{interval, timeout},
+    time::{interval, sleep, timeout, Duration, Instant, MissedTickBehavior},
 };
 use tokio_rustls::{
     rustls::{
@@ -29,6 +30,8 @@ use super::{
 use crate::config::LedgerSettings;
 
 const WINDOW: usize = 512;
+const INITIAL_BACKOFF_MS: u64 = 100;
+const MAX_BACKOFF_MS: u64 = 1000;
 
 pub(super) struct Publisher(mpsc::Sender<Publication>);
 
@@ -36,6 +39,11 @@ struct Publication {
     subject: String,
     id: String,
     payload: Vec<u8>,
+    reply: oneshot::Sender<bool>,
+}
+
+struct Pending {
+    subject: String,
     reply: oneshot::Sender<bool>,
 }
 
@@ -127,14 +135,35 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Socket for T {}
 
 impl Broker {
     async fn run(self, mut queue: mpsc::Receiver<Publication>) {
+        let mut backoff_ms = INITIAL_BACKOFF_MS;
         while let Some(first) = queue.recv().await {
             if first.reply.is_closed() {
                 continue;
             }
             let prefix = format!("_INBOX.producer.redact.{}", Uuid::new_v4().simple());
-            if let Ok(Ok(socket)) = timeout(TIMEOUT, self.connect(&prefix)).await {
-                let _ = session(socket, &prefix, first, &mut queue).await;
-            }
+            let connection = timeout(TIMEOUT, self.connect(&prefix))
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+            let (phase, kind) = match connection {
+                Ok(socket) => {
+                    let connected = Instant::now();
+                    let Err(error) = session(socket, &prefix, first, &mut queue).await else {
+                        return;
+                    };
+                    if connected.elapsed() >= TIMEOUT {
+                        backoff_ms = INITIAL_BACKOFF_MS;
+                    }
+                    ("session", error.kind())
+                }
+                Err(error) => {
+                    drop(first);
+                    ("connect", error.kind())
+                }
+            };
+            let delay_ms = rand::rng().random_range(backoff_ms / 2..=backoff_ms);
+            tracing::warn!(phase, ?kind, delay_ms, "ledger broker connection failed");
+            sleep(Duration::from_millis(delay_ms)).await;
+            backoff_ms = (backoff_ms * 2).min(MAX_BACKOFF_MS);
         }
     }
 
@@ -178,9 +207,25 @@ impl Broker {
                     socket.flush().await?;
                 }
                 Frame::Other => (),
-                Frame::Ack { .. } => return Err(io::ErrorKind::InvalidData.into()),
+                Frame::Ack { .. } | Frame::PublishDenied { .. } => {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
             }
         }
+    }
+}
+
+fn reject_unique_subject(pending: &mut HashMap<String, Pending>, subject: &str) {
+    let mut matches = pending.iter().filter(|(_, item)| item.subject == subject);
+    let Some((inbox, _)) = matches.next() else {
+        return;
+    };
+    if matches.next().is_some() {
+        return;
+    }
+    let inbox = inbox.clone();
+    if let Some(item) = pending.remove(&inbox) {
+        let _ = item.reply.send(false);
     }
 }
 
@@ -196,8 +241,9 @@ async fn session(
         Ok::<_, io::Error>(Some((frame, reader)))
     });
     tokio::pin!(frames);
-    let mut pending = HashMap::<String, oneshot::Sender<bool>>::new();
+    let mut pending = HashMap::<String, Pending>::new();
     let mut heartbeat = interval(TIMEOUT);
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     heartbeat.tick().await;
     let mut ping_sent = false;
     let mut publications = stream::iter([first]).chain(stream::poll_fn(|cx| queue.poll_recv(cx)));
@@ -207,9 +253,13 @@ async fn session(
                 Frame::Ping => b"PONG\r\n".to_vec(),
                 Frame::Pong => { ping_sent = false; continue; }
                 Frame::Other => continue,
+                Frame::PublishDenied { subject } => {
+                    reject_unique_subject(&mut pending, &subject);
+                    continue;
+                }
                 Frame::Ack { subject, accepted } => {
-                    if let Some(reply) = pending.remove(&subject) {
-                        let _ = reply.send(accepted);
+                    if let Some(item) = pending.remove(&subject) {
+                        let _ = item.reply.send(accepted);
                     }
                     continue;
                 }
@@ -219,7 +269,7 @@ async fn session(
                     return Err(io::ErrorKind::TimedOut.into());
                 }
                 ping_sent = true;
-                pending.retain(|_, reply| !reply.is_closed());
+                pending.retain(|_, item| !item.reply.is_closed());
                 b"PING\r\n".to_vec()
             }
             message = publications.next(), if pending.len() < WINDOW => {
@@ -229,7 +279,7 @@ async fn session(
                 }
                 let inbox = format!("{prefix}.{}", Uuid::new_v4().simple());
                 let bytes = wire::hpub(&publication.subject, &inbox, &publication.id, &publication.payload)?;
-                pending.insert(inbox, publication.reply);
+                pending.insert(inbox, Pending { subject: publication.subject, reply: publication.reply });
                 bytes
             }
         };
@@ -238,5 +288,97 @@ async fn session(
             writer.flush().await
         })
         .await??;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn publication() -> (Publication, oneshot::Receiver<bool>) {
+        let (reply, receiver) = oneshot::channel();
+        let publication = Publication {
+            subject: "ledger.default.redact.request.processed".into(),
+            id: "event".into(),
+            payload: vec![],
+            reply,
+        };
+        (publication, receiver)
+    }
+
+    #[test]
+    fn denial_without_an_inbox_does_not_guess_between_publications() {
+        let mut pending = HashMap::new();
+        let mut receivers = Vec::new();
+        for inbox in ["first", "second"] {
+            let (reply, receiver) = oneshot::channel();
+            receivers.push(receiver);
+            pending.insert(
+                inbox.into(),
+                Pending {
+                    subject: "same".into(),
+                    reply,
+                },
+            );
+        }
+        reject_unique_subject(&mut pending, "other");
+        reject_unique_subject(&mut pending, "same");
+        assert_eq!(pending.len(), 2);
+        pending.remove("first");
+        reject_unique_subject(&mut pending, "same");
+        assert!(!receivers[1].try_recv().unwrap());
+        assert!(pending.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_heartbeat_allows_a_full_interval_for_pong() {
+        let (client, mut peer) = tokio::io::duplex(1024);
+        let (sender, mut queue) = mpsc::channel(1);
+        let (first, receiver) = publication();
+        drop(receiver);
+        let task = tokio::spawn(async move {
+            session(BufReader::new(Box::new(client)), "test", first, &mut queue).await
+        });
+        let mut frame = [0; 6];
+        peer.write_all(b"PING\r\n").await.unwrap();
+        peer.read_exact(&mut frame).await.unwrap();
+        assert_eq!(&frame, b"PONG\r\n");
+        tokio::time::advance(TIMEOUT * 3).await;
+        peer.read_exact(&mut frame).await.unwrap();
+        assert_eq!(&frame, b"PING\r\n");
+        tokio::time::advance(TIMEOUT / 2).await;
+        peer.write_all(b"PONG\r\nPING\r\n").await.unwrap();
+        peer.read_exact(&mut frame).await.unwrap();
+        assert_eq!(&frame, b"PONG\r\n");
+        drop(sender);
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_handshake_delays_the_next_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broker = Broker {
+            address: LedgerAddress {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+                tls: false,
+            },
+            tls: None,
+            key: None,
+        };
+        let (sender, queue) = mpsc::channel(2);
+        let task = tokio::spawn(broker.run(queue));
+        let (first, failed) = publication();
+        let (second, _receiver) = publication();
+        sender.send(first).await.unwrap();
+        sender.send(second).await.unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let started = Instant::now();
+        peer.write_all(b"INFO {}\r\n").await.unwrap();
+        assert!(failed.await.is_err());
+        timeout(TIMEOUT, listener.accept()).await.unwrap().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(INITIAL_BACKOFF_MS / 2));
+        task.abort();
     }
 }

@@ -39,8 +39,13 @@ tenant subjects and subscribe permission on `_INBOX.producer.redact.>` for repli
 
 For remote NATS use `tls://`, a user seed in `nkey_file` and, if needed,
 `ca_file`. Use the standard NATS `INFO`-then-TLS handshake. The publisher
-reconnects only to the configured endpoint, not discovered servers. Keep
-credentials out of YAML. Delivery is best effort. Monitor `redact.gateway.audit.records_acknowledged`
+reconnects only to the configured endpoint, with randomized exponential backoff
+capped at one second. Keep credentials out of YAML.
+
+A publish permission denial leaves other tenants' acknowledgements in flight.
+The broker names the denied subject, not a message ID. If several messages
+share that subject, each waits for its own acknowledgement or timeout.
+Delivery is best effort. Monitor `redact.gateway.audit.records_acknowledged`
 and `redact.gateway.audit.records_dropped`;
 neither HTTP success nor a broker acknowledgement proves completeness.
 
@@ -56,7 +61,7 @@ after hex decoding. The record schema version is independent of the transport.
 | `specversion`, `source`, `type` | `censgate.ledger/v1`, `redact`, `redact.request.processed` |
 | `id`, `tenant`, `time` | UUID text, authenticated tenant token, positive integer Unix nanoseconds |
 | `attrs.action`, `attrs.outcome` | Matched route without `/v1/`, slashes replaced by dots; decision string, each at most 32 bytes |
-| `attrs.redactions` | Unsigned count of request rewrites, not number of detections or tokens restored |
-| `attrs.entity_types`, `attrs.provider_status` | Optional nonempty array of up to 64 type names (1–64 bytes each); optional unsigned provider HTTP status |
+| `attrs.redactions` | Unsigned count of request rewrites only, not response rewrites, detections, or tokens restored |
+| `attrs.entity_types`, `attrs.provider_status` | Optional nonempty array of up to 64 type names (1–64 bytes each) found in the request only; optional unsigned provider HTTP status |
 | `trace_id` | Optional nonzero 32-hex-digit trace ID |
 | `digests["sha256:request"]` | Optional 32-byte SHA-256 byte string of the serialized redacted chat request |
