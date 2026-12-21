@@ -40,6 +40,49 @@ class InstanceChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 harness.ready(child, unrelated.getsockname()[1])
 
+    @patch.object(harness.time, 'sleep')
+    def test_startup_retries_only_the_read_only_probe(self, sleep):
+        child = Mock(pid=123)
+        child.poll.return_value = None
+        with tempfile.TemporaryDirectory() as expected:
+            Path(expected, 'postmaster.pid').write_text('123\n')
+            starting = subprocess.CalledProcessError(2, ['psql'])
+            ready = subprocess.CompletedProcess([], 0, stdout=expected+'\n')
+            with patch.object(harness.subprocess, 'run', side_effect=[starting, ready]) as run:
+                harness.wait_for_postgres(child, ['psql'], Path(expected))
+                self.assertEqual(run.call_count, 2)
+                for probe in run.call_args_list:
+                    self.assertEqual(probe.args[0], ['psql', '-At', '-c', 'SHOW data_directory'])
+                    self.assertGreater(probe.kwargs['timeout'], 0)
+            sleep.assert_called_once()
+
+    @patch.object(harness.time, 'sleep')
+    def test_startup_stops_when_postgres_exits(self, sleep):
+        child = Mock()
+        child.poll.side_effect = [None, 1]
+        with patch.object(harness.subprocess, 'run', side_effect=subprocess.CalledProcessError(2, ['psql'])) as run:
+            with self.assertRaisesRegex(RuntimeError, 'not running'):
+                harness.wait_for_postgres(child, ['psql'], Path('unused'))
+            run.assert_called_once()
+
+    def test_startup_does_not_retry_sql_errors(self):
+        child = Mock()
+        child.poll.return_value = None
+        with patch.object(harness.subprocess, 'run', side_effect=subprocess.CalledProcessError(3, ['psql'])) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                harness.wait_for_postgres(child, ['psql'], Path('unused'))
+            run.assert_called_once()
+
+    @patch.object(harness.time, 'monotonic', side_effect=[0, 0, 10])
+    @patch.object(harness.time, 'sleep')
+    def test_startup_bounds_connection_retries(self, sleep, monotonic):
+        child = Mock()
+        child.poll.return_value = None
+        with patch.object(harness.subprocess, 'run', side_effect=subprocess.CalledProcessError(2, ['psql'])) as run:
+            with self.assertRaisesRegex(RuntimeError, 'within 10 seconds'):
+                harness.wait_for_postgres(child, ['psql'], Path('unused'))
+            run.assert_called_once()
+
     def test_identity_check_rejects_other_data_directory(self):
         child = Mock(pid=123)
         child.poll.return_value = None
@@ -47,7 +90,8 @@ class InstanceChecks(unittest.TestCase):
             response = subprocess.CompletedProcess([], 0, stdout='/unrelated/fixture\n')
             with patch.object(harness.subprocess, 'run', return_value=response) as run:
                 with self.assertRaises(RuntimeError):
-                    harness.verify_postgres(child, ['psql'], Path(expected))
+                    harness.wait_for_postgres(child, ['psql'], Path(expected))
+                run.assert_called_once()
                 self.assertEqual(run.call_args.args[0], ['psql', '-At', '-c', 'SHOW data_directory'])
 
     def test_identity_check_requires_child_postmaster_pid(self):
@@ -58,7 +102,7 @@ class InstanceChecks(unittest.TestCase):
             response = subprocess.CompletedProcess([], 0, stdout=expected+'\n')
             with patch.object(harness.subprocess, 'run', return_value=response):
                 with self.assertRaises(RuntimeError):
-                    harness.verify_postgres(child, ['psql'], Path(expected))
+                    harness.wait_for_postgres(child, ['psql'], Path(expected))
 
 if __name__ == '__main__':
     unittest.main()

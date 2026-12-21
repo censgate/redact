@@ -585,17 +585,17 @@ mod tests {
             store.intern(&scope, &entries).await.unwrap();
         }
         let mut tx = store.begin(&scope).await.unwrap();
-        fn work(node: &serde_json::Value, removed: &mut u64) {
+        fn work(node: &serde_json::Value, removed: &mut f64) {
             let scan = node["Relation Name"]
                 .as_str()
                 .is_some_and(|s| s.starts_with("entries_"));
-            *removed += (node["Rows Removed by Filter"].as_u64().unwrap_or(0)
+            *removed += (node["Rows Removed by Filter"].as_f64().unwrap_or(0.0)
                 + if scan {
-                    node["Actual Rows"].as_u64().unwrap_or(0)
+                    node["Actual Rows"].as_f64().expect("scan row count")
                 } else {
-                    node["Rows Removed by Join Filter"].as_u64().unwrap_or(0)
+                    node["Rows Removed by Join Filter"].as_f64().unwrap_or(0.0)
                 })
-                * node["Actual Loops"].as_u64().unwrap_or(1);
+                * node["Actual Loops"].as_f64().expect("plan loop count");
             if let Some(children) = node["Plans"].as_array() {
                 for child in children {
                     work(child, removed);
@@ -614,12 +614,12 @@ mod tests {
                 .fetch_one(&mut *tx)
                 .await
                 .unwrap();
-            let mut visited = 0;
+            let mut visited = 0.0;
             work(&plan[0]["Plan"], &mut visited);
             println!("Selective {name}: mapping_rows_visited={visited}");
             assert!(
-                visited < 100,
-                "fixed-size {name} scanned historical mappings: {visited}"
+                (1.0..100.0).contains(&visited),
+                "unexpected mapping count for fixed-size {name}: {visited}"
             );
         }
         tx.rollback().await.unwrap();
@@ -662,10 +662,10 @@ mod tests {
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-        let mut visited = 0;
+        let mut visited = 0.0;
         work(&plan[0]["Plan"], &mut visited);
         println!("Scoped retirement: mapping_rows_visited={visited}");
-        assert_eq!(visited, 8, "retirement scanned unrelated contexts");
+        assert_eq!(visited, 8.0, "retirement scanned unrelated contexts");
         tx.rollback().await.unwrap();
         store.retire(&target).await.unwrap();
     }

@@ -10,16 +10,29 @@ def unused_port():
         reservation.bind(('127.0.0.1', 0))
         return reservation.getsockname()[1]
 
-def verify_postgres(process, psql, expected_directory):
+def verify_postgres(process, psql, expected_directory, *, timeout=None):
     # This read-only identity check must precede every setup mutation.
     if process.poll() is not None:
         raise RuntimeError('local PostgreSQL child is not running')
-    actual = run(psql + ['-At', '-c', 'SHOW data_directory'], capture_output=True, text=True).stdout.strip()
+    actual = run(psql + ['-At', '-c', 'SHOW data_directory'], capture_output=True,
+                 text=True, timeout=timeout).stdout.strip()
     if pathlib.Path(actual).resolve() != expected_directory.resolve():
         raise RuntimeError('PostgreSQL endpoint is not the throwaway instance')
     pid = int((expected_directory/'postmaster.pid').read_text().splitlines()[0])
     if pid != process.pid or process.poll() is not None:
         raise RuntimeError('PostgreSQL instance does not belong to this harness')
+
+def wait_for_postgres(process, psql, expected_directory):
+    """Retry only connection failures while the local postmaster starts."""
+    deadline = time.monotonic() + 10
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            return verify_postgres(process, psql, expected_directory, timeout=remaining)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 2:
+                raise
+            time.sleep(.1)
+    raise RuntimeError('local PostgreSQL did not accept SQL connections within 10 seconds')
 
 def ready(process, port):
     for _ in range(100):
@@ -73,9 +86,8 @@ def main():
                 local_tls(work)
                 postgres += ['-c', 'ssl=on']
             processes.append(subprocess.Popen(postgres, stdout=pglog, stderr=pglog))
-            ready(processes[0], pgport)
-            psql = [str(pgbin/'psql'), '-h', '127.0.0.1', '-p', str(pgport), '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
-            verify_postgres(processes[0], psql, work/'pg')
+            psql = [str(pgbin/'psql'), '-X', '-w', '-h', '127.0.0.1', '-p', str(pgport), '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
+            wait_for_postgres(processes[0], psql, work/'pg')
             apply_schema(psql, root)
             verify_postgres(processes[0], psql, work/'pg')
             run(psql + ['-c', 'CREATE ROLE token_runtime LOGIN NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA redact_tokens_v1 TO token_runtime; GRANT SELECT,INSERT,UPDATE,DELETE ON redact_tokens_v1.contexts,redact_tokens_v1.entries,redact_tokens_v1.aliases TO token_runtime;'], stdout=subprocess.DEVNULL)
