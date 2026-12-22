@@ -37,6 +37,14 @@ set `auth.tenant_key_files` to a map of tenant names to files containing one
 API key per line, instead of shared keys. Grant the publisher access to its
 tenant subjects and subscribe permission on `_INBOX.producer.redact.>` for replies.
 
+With OIDC and an explicit `tenant_claim`, set `tenants_from_token: true` instead
+of listing tenants. Every tenant the issuer names is then admitted without a
+restart, so use it only when the issuer signs that claim for real tenants alone.
+Each tenant still gets its own delivery queue and at most a quarter of the
+privacy capacity. A claim that is not a single subject token is refused with
+403. The broker still decides which tenants the publisher may write for: until it
+grants one, that tenant's records are dropped and counted.
+
 For remote NATS use `tls://`, a user seed in `nkey_file` and, if needed,
 `ca_file`. Use the standard NATS `INFO`-then-TLS handshake. The publisher
 reconnects only to the configured endpoint, with randomized exponential backoff

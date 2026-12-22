@@ -209,9 +209,7 @@ async fn spawn_eddsa_jwks(jwk: Value) -> (String, SocketAddr) {
     (issuer, addr)
 }
 
-#[tokio::test]
-async fn eddsa_passport_for_tenant_a_cannot_use_tenant_b() {
-    let seed = [9u8; 32];
+async fn passport_config(seed: [u8; 32]) -> (String, ResolvedConfig) {
     let (issuer, _) = spawn_eddsa_jwks(ed25519_jwk(seed, "glovebox-1")).await;
     let mut config = ResolvedConfig::default();
     config.auth.mode = AuthMode::Oidc;
@@ -223,14 +221,82 @@ async fn eddsa_passport_for_tenant_a_cannot_use_tenant_b() {
     config.policy = std::sync::Arc::new(policy_with(tokenize_profile(true)));
     config.audit.export = AuditExport::Ledger;
     config.audit.ledger.url = "nats://127.0.0.1:1".into();
-    config.audit.ledger.tenants.insert("tenant-a".into());
-    config.audit.ledger.tenants.insert("tenant-b".into());
+    (issuer, config)
+}
+
+#[tokio::test]
+async fn eddsa_passport_for_tenant_a_cannot_use_tenant_b() {
+    let seed = [9u8; 32];
+    let (issuer, mut config) = passport_config(seed).await;
+    config.audit.ledger.tenants = ["tenant-a".into(), "tenant-b".into()].into();
+    tenant_b_cannot_use_tenant_a(seed, &issuer, config).await;
+}
+
+#[tokio::test]
+async fn tenants_named_only_by_their_passport_stay_isolated() {
+    let seed = [9u8; 32];
+    let (issuer, mut config) = passport_config(seed).await;
+    config.audit.ledger.tenants_from_token = true;
+    tenant_b_cannot_use_tenant_a(seed, &issuer, config).await;
+}
+
+#[tokio::test]
+async fn a_passport_tenant_must_be_one_subject_token() {
+    let seed = [9u8; 32];
+    let (issuer, mut config) = passport_config(seed).await;
+    config.audit.ledger.tenants_from_token = true;
+    let router = GatewayServer::new(config).await.unwrap().router();
+    for (tenant, status) in [
+        ("tenant-a", StatusCode::OK),
+        ("tenant-a.redact", StatusCode::FORBIDDEN),
+        ("*", StatusCode::FORBIDDEN),
+        (">", StatusCode::FORBIDDEN),
+        ("_tenant", StatusCode::FORBIDDEN),
+        ("TENANT-A", StatusCode::FORBIDDEN),
+    ] {
+        let bearer = format!(
+            "Bearer {}",
+            mint_passport(seed, "glovebox-1", &issuer, tenant)
+        );
+        let response = post_json_with_headers(
+            router.clone(),
+            "/v1/redact",
+            json!({"text":"hello"}),
+            &[("authorization", bearer.as_str())],
+        )
+        .await;
+        assert_eq!(response.status, status, "{tenant}");
+    }
+}
+
+#[tokio::test]
+async fn tenants_from_a_token_need_a_verified_tenant_claim() {
+    let (_, mut config) = passport_config([9u8; 32]).await;
+    assert!(config.validate().is_err(), "neither a list nor the token");
+    config.audit.ledger.tenants_from_token = true;
+    config.validate().unwrap();
+    let mut both = config.clone();
+    both.audit.ledger.tenants.insert("tenant-a".into());
+    assert!(both.validate().is_err(), "a list and the token");
+    let mut unnamed = config.clone();
+    unnamed.auth.oidc.tenant_claim = None;
+    assert!(unnamed.validate().is_err(), "no tenant claim");
+    let mut unbound = config.clone();
+    unbound.auth.oidc.audience = None;
+    unbound.auth.oidc.allow_missing_audience = true;
+    assert!(unbound.validate().is_err(), "no audience");
+    config.auth.mode = AuthMode::ApiKey;
+    config.auth.api_keys.push("shared".into());
+    assert!(config.validate().is_err(), "shared keys name no tenant");
+}
+
+async fn tenant_b_cannot_use_tenant_a(seed: [u8; 32], issuer: &str, config: ResolvedConfig) {
     config.validate().unwrap();
 
     let server = GatewayServer::new(config).await.unwrap();
     let router = server.router();
-    let token_a = mint_passport(seed, "glovebox-1", &issuer, "tenant-a");
-    let token_b = mint_passport(seed, "glovebox-1", &issuer, "tenant-b");
+    let token_a = mint_passport(seed, "glovebox-1", issuer, "tenant-a");
+    let token_b = mint_passport(seed, "glovebox-1", issuer, "tenant-b");
     let owner = [("authorization", format!("Bearer {token_a}"))];
     let foreign = [
         ("authorization", format!("Bearer {token_b}")),
@@ -284,7 +350,10 @@ async fn eddsa_passport_for_tenant_a_cannot_use_tenant_b() {
     assert_eq!(restored_owner.status, StatusCode::OK);
     assert_eq!(restored_owner.json()["text"], original["text"]);
 
-    let _ = server.audit().shutdown().await;
+    // No broker is listening. Each tenant's worker received its records and
+    // reports that it could not deliver them.
+    assert!(server.audit().shutdown().await.is_err());
+    assert!(server.audit().dropped() >= 3);
 }
 
 #[tokio::test]

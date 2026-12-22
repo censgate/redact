@@ -10,7 +10,7 @@
 //! orchestrators can probe a gateway that rejects unauthenticated traffic.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{MatchedPath, Request, State};
@@ -99,7 +99,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/vault/context/verify", post(verify_vault_context))
         .route("/v1/credentials/predecessors", post(register_predecessors));
     let config = state.config();
-    if config.audit.ledger.tenants.len() > 1 {
+    if config.audit.ledger.tenants.len() > 1 || config.audit.ledger.tenants_from_token {
         let limits = Arc::new(PrivacyLimits::new(&config));
         privacy = privacy.route_layer(from_fn_with_state(limits, admit_privacy));
     }
@@ -118,21 +118,41 @@ pub fn create_router(state: AppState) -> Router {
 
 struct PrivacyLimits {
     total: Semaphore,
-    tenants: HashMap<String, Semaphore>,
+    per_tenant: usize,
+    /// Only authenticated tenants get an entry, so callers cannot grow it.
+    tenants: Mutex<HashMap<String, Arc<Semaphore>>>,
+    from_token: bool,
 }
 
 impl PrivacyLimits {
     fn new(config: &ResolvedConfig) -> Self {
         const TOTAL: usize = 64;
-        let tenants = &config.audit.ledger.tenants;
-        let per_tenant = (TOTAL / tenants.len().max(1)).max(4);
+        let ledger = &config.audit.ledger;
+        let per_tenant = if ledger.tenants_from_token {
+            TOTAL / 4
+        } else {
+            (TOTAL / ledger.tenants.len().max(1)).max(4)
+        };
         Self {
             total: Semaphore::new(TOTAL),
-            tenants: tenants
-                .iter()
-                .map(|name| (name.clone(), Semaphore::new(per_tenant)))
-                .collect(),
+            per_tenant,
+            tenants: Mutex::new(
+                ledger
+                    .tenants
+                    .iter()
+                    .map(|name| (name.clone(), Arc::new(Semaphore::new(per_tenant))))
+                    .collect(),
+            ),
+            from_token: ledger.tenants_from_token,
         }
+    }
+
+    fn tenant(&self, name: &str) -> Option<Arc<Semaphore>> {
+        let mut tenants = self.tenants.lock().unwrap_or_else(|err| err.into_inner());
+        if self.from_token && !tenants.contains_key(name) {
+            tenants.insert(name.to_owned(), Arc::new(Semaphore::new(self.per_tenant)));
+        }
+        tenants.get(name).cloned()
     }
 }
 
@@ -142,7 +162,7 @@ async fn admit_privacy(
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(tenant) = limits.tenants.get(&auth.tenant) else {
+    let Some(tenant) = limits.tenant(&auth.tenant) else {
         return GatewayError::Forbidden("tenant is not provisioned".into()).into_response();
     };
     let (Ok(_tenant), Ok(_total)) = (tenant.try_acquire(), limits.total.try_acquire()) else {
@@ -201,7 +221,7 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
     match state.auth.authenticate(request.headers()).await {
         Ok(context) => {
             if config.audit.export == crate::config::AuditExport::Ledger
-                && !config.audit.ledger.tenants.contains(&context.tenant)
+                && !config.audit.ledger.admits(&context.tenant)
             {
                 if let Some(span) = &span {
                     spans::finish_authenticate(span, "denied", Some("forbidden"));
@@ -2260,7 +2280,8 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.audit.ledger.tenants = ["alpha".into(), "beta".into()].into();
         let limits = Arc::new(PrivacyLimits::new(&config));
-        let _busy = limits.tenants["alpha"].try_acquire_many(32).unwrap();
+        let alpha = limits.tenant("alpha").unwrap();
+        let _busy = alpha.try_acquire_many(32).unwrap();
         let router = Router::new()
             .route("/", get(|| async { StatusCode::OK }))
             .route_layer(from_fn_with_state(limits.clone(), admit_privacy));
@@ -2278,6 +2299,18 @@ mod tests {
             );
         }
         assert_eq!(limits.total.available_permits(), 64);
+        assert!(limits.tenant("gamma").is_none());
+    }
+
+    #[test]
+    fn a_tenant_from_a_token_gets_its_own_privacy_slots() {
+        let mut config = ResolvedConfig::default();
+        config.audit.ledger.tenants_from_token = true;
+        let limits = PrivacyLimits::new(&config);
+        let alpha = limits.tenant("alpha").unwrap();
+        let _busy = alpha.try_acquire_many(16).unwrap();
+        assert!(limits.tenant("alpha").unwrap().try_acquire().is_err());
+        assert!(limits.tenant("beta").unwrap().try_acquire().is_ok());
     }
 
     #[test]
