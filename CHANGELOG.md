@@ -20,10 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings and gateway state have new fields; use defaults or the server builder.
 - **OIDC upgrade:** If you already set `auth.oidc.tenant_claim`, stdout and
   OTLP audit exports no longer start. Before upgrading, provision a JetStream
-  stream for each tenant, set `audit.export: ledger`, configure `audit.ledger.url`
-  and `audit.ledger.tenants`, and enable audience validation. Tokens must carry
-  `tenant_id`, `tid`, `tenant`, or the configured `tenant_claim`; a missing or
-  conflicting tenant is refused.
+  stream for each tenant, set `audit.export: ledger`, configure `audit.ledger.url`,
+  and enable audience validation. List tenants in `audit.ledger.tenants` or set
+  `audit.ledger.tenants_from_token: true` if the issuer controls tenant admission.
+  Tokens must carry the configured `tenant_claim` or, when unset, `tenant_id`,
+  `tid`, or `tenant`. Missing or conflicting tenant identities are refused.
 - Preserve the [privacy API](crates/redact-gateway/openapi.yaml) routes. Bound multi-tenant
   work before storage and run scalar redaction on a bounded blocking pool.
 
@@ -40,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `redact-gateway token-store-commitment` prints the value to install in each
+  indexed token shard, so the released image can prepare new databases.
+- `audit.ledger.tenants_from_token` admits every tenant named by a verified OIDC
+  `tenant_claim`, so a new tenant needs no configuration change or restart.
+  It is off by default and cannot be combined with `audit.ledger.tenants`.
 - Redact-only deterministic CBOR publisher, test vectors and loss accounting.
 - `redact-verify attestation` checks detached operator signatures and evidence
   file hashes independently of the legacy pack verifier.

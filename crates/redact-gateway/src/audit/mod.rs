@@ -15,7 +15,7 @@ pub mod sinks;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -281,7 +281,31 @@ type Queue = mpsc::Sender<DispatchMsg>;
 
 enum Queues {
     Shared(Queue),
-    Ledger(BTreeMap<String, Queue>),
+    Ledger(LedgerQueues),
+}
+
+/// One queue per tenant, so a slow or refused tenant cannot hold up another.
+/// Admission has already checked the tenant. A tenant that is not in the
+/// settings gets its queue with its first record.
+struct LedgerQueues {
+    tenants: Mutex<BTreeMap<String, Queue>>,
+    from_token: bool,
+    open: Box<dyn Fn() -> Queue + Send + Sync>,
+}
+
+impl LedgerQueues {
+    fn get(&self, tenant: &str) -> Option<Queue> {
+        let mut tenants = self.tenants.lock().unwrap_or_else(|err| err.into_inner());
+        if self.from_token && !tenants.contains_key(tenant) {
+            tenants.insert(tenant.to_owned(), (self.open)());
+        }
+        tenants.get(tenant).cloned()
+    }
+
+    fn all(&self) -> Vec<Queue> {
+        let tenants = self.tenants.lock().unwrap_or_else(|err| err.into_inner());
+        tenants.values().cloned().collect()
+    }
 }
 
 /// Non-blocking audit dispatcher with bounded, tenant-isolated ledger queues.
@@ -320,7 +344,7 @@ impl AuditDispatcher {
 
     fn enqueue(&self, event: AuditEvent) {
         let queue = match &self.queues {
-            Queues::Shared(queue) => queue,
+            Queues::Shared(queue) => queue.clone(),
             Queues::Ledger(queues) => {
                 let Some(queue) = queues.get(&event.tenant) else {
                     self.dropped.record();
@@ -388,7 +412,7 @@ impl AuditDispatcher {
         };
         match &self.queues {
             Queues::Shared(queue) => send(queue.clone()).await,
-            Queues::Ledger(queues) => join_all(queues.values().cloned().map(send))
+            Queues::Ledger(queues) => join_all(queues.all().into_iter().map(send))
                 .await
                 .into_iter()
                 .collect(),
@@ -415,9 +439,13 @@ pub(crate) fn build_with_metrics(
         count: AtomicU64::new(0),
         metrics,
     });
-    let spawn = |sink: Arc<dyn AuditSink>, concurrency| {
-        let (tx, rx) = mpsc::channel(settings.queue_capacity.max(1));
-        tokio::spawn(run_worker(rx, sink, dropped.clone(), concurrency));
+    // A tenant's queue can open later, from code that is not on the runtime.
+    let runtime = tokio::runtime::Handle::current();
+    let capacity = settings.queue_capacity.max(1);
+    let losses = dropped.clone();
+    let spawn = move |sink: Arc<dyn AuditSink>, concurrency| {
+        let (tx, rx) = mpsc::channel(capacity);
+        runtime.spawn(run_worker(rx, sink, losses.clone(), concurrency));
         tx
     };
     let queues = match settings.export {
@@ -431,11 +459,13 @@ pub(crate) fn build_with_metrics(
                 address,
                 dropped.metrics.clone(),
             )?);
-            let mut queues = BTreeMap::new();
-            for tenant in &settings.ledger.tenants {
-                queues.insert(tenant.clone(), spawn(sink.clone(), 32));
-            }
-            Queues::Ledger(queues)
+            let open = move || spawn(sink.clone(), 32);
+            let tenants = settings.ledger.tenants.iter();
+            Queues::Ledger(LedgerQueues {
+                tenants: Mutex::new(tenants.map(|name| (name.clone(), open())).collect()),
+                from_token: settings.ledger.tenants_from_token,
+                open: Box::new(open),
+            })
         }
         AuditExport::Off => Queues::Shared(spawn(Arc::new(NoopSink), 1)),
         AuditExport::Stdout => Queues::Shared(spawn(

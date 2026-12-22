@@ -598,6 +598,9 @@ pub struct LedgerSettings {
     pub url: String,
     /// Authorized tenant tokens, matching the workload's broker grants.
     pub tenants: std::collections::BTreeSet<String>,
+    /// Admit every tenant the OIDC `tenant_claim` names, instead of a fixed list.
+    /// The issuer decides who is a tenant and the broker which subjects are open.
+    pub tenants_from_token: bool,
     /// Read-only file holding the Redact workload's NATS user seed.
     pub nkey_file: Option<PathBuf>,
     /// Require an external service mesh to secure a plain NATS connection.
@@ -613,6 +616,21 @@ pub(crate) struct LedgerAddress {
 }
 
 impl LedgerSettings {
+    /// Whether an authenticated `tenant` may use this gateway.
+    pub(crate) fn admits(&self, tenant: &str) -> bool {
+        self.tenants.contains(tenant) || (self.tenants_from_token && Self::subject_token(tenant))
+    }
+
+    /// The tenant becomes one NATS subject token, so it must not hold a
+    /// separator or a wildcard.
+    fn subject_token(tenant: &str) -> bool {
+        (1..=64).contains(&tenant.len())
+            && !tenant.starts_with(['-', '_'])
+            && tenant.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            })
+    }
+
     fn mesh_service(host: &str) -> bool {
         let Some(names) = host.strip_suffix(".svc.cluster.local") else {
             return false;
@@ -632,7 +650,7 @@ impl LedgerSettings {
 
     pub(crate) fn address(&self) -> Result<LedgerAddress, ConfigError> {
         let invalid = || {
-            ConfigError::Invalid("ledger requires tenant tokens, a workload nkey_file and tls:// or mesh_mtls with nats://; only loopback permits unauthenticated development".into())
+            ConfigError::Invalid("ledger requires either tenants or tenants_from_token, a workload nkey_file and tls:// or mesh_mtls with nats://; only loopback permits unauthenticated development".into())
         };
         let addr = reqwest::Url::parse(&self.url).map_err(|_| invalid())?;
         let host = addr
@@ -645,16 +663,11 @@ impl LedgerSettings {
         let tls = self.url.starts_with("tls://");
         let plain = self.url.starts_with("nats://");
         let development = local && plain && !self.mesh_mtls;
-        if self.tenants.is_empty()
-            || self.tenants.iter().any(|tenant| {
-                !(1..=64).contains(&tenant.len())
-                    || tenant.starts_with(['-', '_'])
-                    || !tenant.bytes().all(|byte| {
-                        byte.is_ascii_lowercase()
-                            || byte.is_ascii_digit()
-                            || matches!(byte, b'_' | b'-')
-                    })
-            })
+        if self.tenants.is_empty() != self.tenants_from_token
+            || self
+                .tenants
+                .iter()
+                .any(|tenant| !Self::subject_token(tenant))
             || host.is_empty()
             || addr.port() == Some(0)
             || (self.mesh_mtls && !Self::mesh_service(host))
@@ -919,6 +932,12 @@ impl ResolvedConfig {
                     .as_deref()
                     .is_some_and(|name| !name.trim().is_empty())
                 && !self.auth.oidc.allow_missing_audience;
+            if self.audit.ledger.tenants_from_token && !scoped_oidc {
+                return Err(ConfigError::Invalid(
+                    "tenants_from_token requires OIDC with audience and explicit tenant_claim"
+                        .into(),
+                ));
+            }
             if named && self.auth.tenant_key_files.is_empty() && !scoped_oidc {
                 return Err(ConfigError::Invalid("named ledger tenants require tenant_key_files or OIDC with audience and explicit tenant_claim".into()));
             }
