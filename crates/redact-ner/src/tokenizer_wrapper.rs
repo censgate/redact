@@ -18,8 +18,13 @@ pub struct TokenizerWrapper {
 impl TokenizerWrapper {
     /// Load tokenizer from a JSON file
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let tokenizer =
+        let mut tokenizer =
             Tokenizer::from_file(path).map_err(|e| anyhow!("Failed to load tokenizer: {}", e))?;
+        // Some exports ask the tokenizer to cut long text. That would hide the
+        // rest from the scan.
+        tokenizer
+            .with_truncation(None)
+            .map_err(|e| anyhow!("Failed to configure tokenizer: {}", e))?;
 
         Ok(Self { tokenizer })
     }
@@ -69,6 +74,37 @@ pub struct Encoding {
 }
 
 impl Encoding {
+    /// Split into encodings of at most `max_length` tokens that overlap. Each
+    /// keeps the special tokens, which have the empty offset, at both ends.
+    pub fn windows(&self, max_length: usize) -> Vec<Encoding> {
+        if self.ids.len() <= max_length {
+            return vec![self.clone()];
+        }
+        let special = |offset: &&(usize, usize)| **offset == (0, 0);
+        let head = self.offsets.iter().take_while(special).count();
+        let tail = self.offsets[head..]
+            .iter()
+            .rev()
+            .take_while(special)
+            .count();
+        let end = self.ids.len() - tail;
+        crate::recognizer::windows(end - head, max_length.saturating_sub(head + tail))
+            .into_iter()
+            .map(|range| {
+                let keep: Vec<usize> = (0..head)
+                    .chain(range.start + head..range.end + head)
+                    .chain(end..self.ids.len())
+                    .collect();
+                Encoding {
+                    ids: keep.iter().map(|&i| self.ids[i]).collect(),
+                    tokens: keep.iter().map(|&i| self.tokens[i].clone()).collect(),
+                    offsets: keep.iter().map(|&i| self.offsets[i]).collect(),
+                    attention_mask: keep.iter().map(|&i| self.attention_mask[i]).collect(),
+                }
+            })
+            .collect()
+    }
+
     /// Pad or truncate to a specific length
     pub fn pad_to_length(&mut self, max_length: usize, pad_id: u32) {
         if self.ids.len() > max_length {
@@ -100,6 +136,30 @@ impl Encoding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_keep_special_tokens_and_every_token() {
+        // [CLS] and [SEP] have the empty offset.
+        let n = 1_200;
+        let mut offsets = vec![(0, 0)];
+        offsets.extend((0..n).map(|i| (i, i + 1)));
+        offsets.push((0, 0));
+        let encoding = Encoding {
+            ids: (0..=1_201).collect(),
+            tokens: vec![String::new(); offsets.len()],
+            attention_mask: vec![1; offsets.len()],
+            offsets,
+        };
+        let windows = encoding.windows(512);
+        let mut seen = std::collections::BTreeSet::new();
+        for w in &windows {
+            assert!(w.ids.len() <= 512 && w.offsets.len() == w.ids.len());
+            assert_eq!((w.ids[0], w.ids[w.ids.len() - 1]), (0, 1_201));
+            seen.extend(w.offsets[1..w.offsets.len() - 1].iter().map(|o| o.0));
+        }
+        assert_eq!(seen.len(), n);
+        assert_eq!(encoding.windows(1_202).len(), 1);
+    }
 
     #[test]
     fn test_encoding_pad_truncate() {

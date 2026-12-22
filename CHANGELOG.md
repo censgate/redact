@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Names in long text were missed.** The NER model reads 512 tokens at a time,
+  and everything after that was silently skipped, so people, places and
+  organizations later in the text were left in clear. All of it is now scanned.
+  Long text therefore takes longer, and text over `CENSGATE_NER_MAX_TOKENS`
+  (default 32768) is refused. Email addresses, card numbers and other
+  pattern-based types were not affected.
 - OIDC tenant mapping now reads `tenant_id` when `auth.oidc.tenant_claim`
   is unset. Tokens that omit a tenant, or that carry disagreeing tenant claims,
   are refused instead of sharing the `default` partition.
