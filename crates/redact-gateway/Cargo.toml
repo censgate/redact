@@ -81,6 +81,8 @@ jsonwebtoken = { version = "12", optional = true, features = ["aws_lc_rs"] }
 vaultrs = { version = "0.8", optional = true }
 
 [dev-dependencies]
+base64 = "0.23"
+ed25519-dalek = { version = "3.0", features = ["pkcs8", "alloc"] }
 async-nats = { version = "0.50", default-features = false, features = ["jetstream", "aws-lc-rs", "server_2_10"] }
 minicbor = { version = "2", features = ["half"] }
 tokio = { workspace = true, features = ["full", "test-util"] }

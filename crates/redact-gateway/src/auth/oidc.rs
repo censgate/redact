@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
-use jsonwebtoken::jwk::{AlgorithmParameters, Jwk, JwkSet};
+use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve, Jwk, JwkSet};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use serde_json::Value;
@@ -20,12 +20,15 @@ use crate::config::OidcSettings;
 use super::{bearer_token, AuthContext, AuthError, Authenticator};
 
 /// Algorithms accepted for inbound OIDC access tokens.
+///
+/// Glovebox passports are EdDSA JWTs. RSA and ECDSA remain for other issuers.
 const SUPPORTED_ALGS: &[Algorithm] = &[
     Algorithm::RS256,
     Algorithm::RS384,
     Algorithm::RS512,
     Algorithm::ES256,
     Algorithm::ES384,
+    Algorithm::EdDSA,
 ];
 
 /// Minimum gap between forced JWKS refreshes triggered by unknown `kid`s.
@@ -310,13 +313,33 @@ impl OidcAuthenticator {
 
     fn resolve_tenant(&self, claims: &TokenClaims) -> Result<String, AuthError> {
         if let Some(name) = &self.tenant_claim {
-            return string_claim(&claims.extra, name)
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| AuthError::Invalid("required tenant claim missing".into()));
+            let configured = tenant_claim_value(&claims.extra, name)
+                .ok_or_else(|| AuthError::Invalid("required tenant claim missing".into()))?;
+            // A passport `tenant_id` must not disagree with the configured claim.
+            if name != "tenant_id" {
+                if let Some(passport) = tenant_claim_value(&claims.extra, "tenant_id") {
+                    if passport != configured {
+                        return Err(AuthError::Invalid("conflicting tenant claims".into()));
+                    }
+                }
+            }
+            return Ok(configured);
         }
-        Ok(string_claim(&claims.extra, "tid")
-            .or_else(|| string_claim(&claims.extra, "tenant"))
-            .unwrap_or_else(|| "default".to_string()))
+
+        let mut resolved: Option<String> = None;
+        for name in ["tenant_id", "tid", "tenant"] {
+            let Some(value) = tenant_claim_value(&claims.extra, name) else {
+                continue;
+            };
+            match &resolved {
+                Some(existing) if existing != &value => {
+                    return Err(AuthError::Invalid("conflicting tenant claims".into()));
+                }
+                Some(_) => {}
+                None => resolved = Some(value),
+            }
+        }
+        resolved.ok_or_else(|| AuthError::Invalid("required tenant claim missing".into()))
     }
 
     fn resolve_profile(&self, claims: &TokenClaims) -> Option<String> {
@@ -368,10 +391,10 @@ fn ensure_alg_matches_key(alg: Algorithm, jwk: &Jwk) -> Result<(), AuthError> {
         AlgorithmParameters::EllipticCurve(_) => {
             matches!(alg, Algorithm::ES256 | Algorithm::ES384)
         }
-        AlgorithmParameters::OctetKey(_)
-        | AlgorithmParameters::OctetKeyPair(_)
-        | AlgorithmParameters::Other(_)
-        | _ => false,
+        AlgorithmParameters::OctetKeyPair(params) => {
+            alg == Algorithm::EdDSA && params.curve == EllipticCurve::Ed25519
+        }
+        AlgorithmParameters::OctetKey(_) | AlgorithmParameters::Other(_) | _ => false,
     };
 
     if !key_family_ok {
@@ -398,6 +421,12 @@ fn string_claim(extra: &serde_json::Map<String, Value>, name: &str) -> Option<St
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         _ => None,
     }
+}
+
+fn tenant_claim_value(extra: &serde_json::Map<String, Value>, name: &str) -> Option<String> {
+    string_claim(extra, name)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 #[derive(Debug, Deserialize)]

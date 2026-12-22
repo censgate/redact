@@ -163,7 +163,10 @@ patterns:
     let recognizer = recognizer.unwrap();
     assert_eq!(report.packs_loaded, 1);
     assert_eq!(report.patterns_loaded, 1);
-    assert!(recognizer.pack_names().contains(&"temp_pack".to_string()));
+    assert!(recognizer
+        .pack_names()
+        .iter()
+        .any(|name| name == "temp_pack"));
 
     let hits = recognizer.analyze("a@b.co", "en").unwrap();
     assert_eq!(hits.len(), 1);
