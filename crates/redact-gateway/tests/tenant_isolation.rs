@@ -173,7 +173,7 @@ async fn spawn_eddsa_jwks(jwk: Value) -> (String, SocketAddr) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let issuer = format!("http://{addr}");
-    let jwks_uri = format!("{issuer}/.well-known/glovebox-sts/jwks.json");
+    let jwks_uri = format!("{issuer}/.well-known/test-issuer/jwks.json");
     let app = Router::new()
         .route(
             "/.well-known/openid-configuration",
@@ -193,7 +193,7 @@ async fn spawn_eddsa_jwks(jwk: Value) -> (String, SocketAddr) {
             }),
         )
         .route(
-            "/.well-known/glovebox-sts/jwks.json",
+            "/.well-known/test-issuer/jwks.json",
             get({
                 let keys = keys.clone();
                 move || {
@@ -212,12 +212,12 @@ async fn spawn_eddsa_jwks(jwk: Value) -> (String, SocketAddr) {
 #[tokio::test]
 async fn eddsa_passport_for_tenant_a_cannot_use_tenant_b() {
     let seed = [9u8; 32];
-    let (issuer, _) = spawn_eddsa_jwks(ed25519_jwk(seed, "glovebox-1")).await;
+    let (issuer, _) = spawn_eddsa_jwks(ed25519_jwk(seed, "test-key-1")).await;
     let mut config = ResolvedConfig::default();
     config.auth.mode = AuthMode::Oidc;
     config.auth.oidc.issuer = Some(issuer.clone());
     config.auth.oidc.audience = Some("redact".into());
-    config.auth.oidc.jwks_url = Some(format!("{issuer}/.well-known/glovebox-sts/jwks.json"));
+    config.auth.oidc.jwks_url = Some(format!("{issuer}/.well-known/test-issuer/jwks.json"));
     config.auth.oidc.tenant_claim = Some("tenant_id".into());
     config.vault.backend = VaultBackend::Memory;
     config.policy = std::sync::Arc::new(policy_with(tokenize_profile(true)));
@@ -229,8 +229,8 @@ async fn eddsa_passport_for_tenant_a_cannot_use_tenant_b() {
 
     let server = GatewayServer::new(config).await.unwrap();
     let router = server.router();
-    let token_a = mint_passport(seed, "glovebox-1", &issuer, "tenant-a");
-    let token_b = mint_passport(seed, "glovebox-1", &issuer, "tenant-b");
+    let token_a = mint_passport(seed, "test-key-1", &issuer, "tenant-a");
+    let token_b = mint_passport(seed, "test-key-1", &issuer, "tenant-b");
     let owner = [("authorization", format!("Bearer {token_a}"))];
     let foreign = [
         ("authorization", format!("Bearer {token_b}")),

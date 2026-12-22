@@ -7,11 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `redact-gateway token-store-commitment` prints the value to install in each
-  indexed token shard, so the released image can prepare new databases.
-  `--output` writes it to a file.
+## [0.14.0] - 2026-12-22
 
 ### Changed
 
@@ -24,10 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings and gateway state have new fields; use defaults or the server builder.
 - **OIDC upgrade:** If you already set `auth.oidc.tenant_claim`, stdout and
   OTLP audit exports no longer start. Before upgrading, provision a JetStream
-  stream for each tenant, set `audit.export: ledger`, configure `audit.ledger.url`
-  and `audit.ledger.tenants`, and enable audience validation. Tokens must carry
-  `tenant_id`, `tid`, `tenant`, or the configured `tenant_claim`; a missing or
-  conflicting tenant is refused.
+  stream for each tenant, set `audit.export: ledger`, configure `audit.ledger.url`,
+  and enable audience validation. List tenants in `audit.ledger.tenants` or set
+  `audit.ledger.tenants_from_token: true` if the issuer controls tenant admission.
+  Tokens must carry the configured `tenant_claim` or, when unset, `tenant_id`,
+  `tid`, or `tenant`. Missing or conflicting tenant identities are refused.
 - Preserve the [privacy API](crates/redact-gateway/openapi.yaml) routes. Bound multi-tenant
   work before storage and run scalar redaction on a bounded blocking pool.
 
@@ -39,11 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Long text therefore takes longer, and text over `CENSGATE_NER_MAX_TOKENS`
   (default 32768) is refused. Email addresses, card numbers and other
   pattern-based types were not affected.
-- OIDC tenant mapping now reads passport `tenant_id` when `auth.oidc.tenant_claim`
+- OIDC tenant mapping now reads `tenant_id` when `auth.oidc.tenant_claim`
   is unset. Tokens that omit a tenant, or that carry disagreeing tenant claims,
   are refused instead of sharing the `default` partition.
-- OIDC now verifies EdDSA JWTs, including Glovebox passports whose JWKS keys
-  are OKP Ed25519.
+- OIDC now verifies EdDSA JWTs with OKP Ed25519 keys from the issuer's JWKS.
 - Mask anonymizer: `mask_start_chars + mask_end_chars` no longer overflows.
   Reveal counts whose sum exceeds `usize::MAX` (for example a redact-api
   request with `mask_start_chars: 18446744073709551615`) hung release builds;
@@ -51,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `redact-gateway token-store-commitment` prints the value to install in each
+  indexed token shard, so the released image can prepare new databases.
+  `--output` writes it to a file.
 - `audit.ledger.tenants_from_token` admits every tenant named by a verified OIDC
   `tenant_claim`, so a new tenant needs no configuration change or restart.
   It is off by default and cannot be combined with `audit.ledger.tenants`.
@@ -657,4 +656,4 @@ See [README.md](README.md) for usage examples.
 ## Previous Releases (Go Implementation)
 
 For historical reference, versions v0.1.0 through v0.4.1 were the Go implementation.
-Those versions are no longer maintained. Please upgrade to v0.13.1 or later.
+Those versions are no longer maintained. Please upgrade to v0.14.0 or later.

@@ -20,8 +20,6 @@ use crate::config::OidcSettings;
 use super::{bearer_token, AuthContext, AuthError, Authenticator};
 
 /// Algorithms accepted for inbound OIDC access tokens.
-///
-/// Glovebox passports are EdDSA JWTs. RSA and ECDSA remain for other issuers.
 const SUPPORTED_ALGS: &[Algorithm] = &[
     Algorithm::RS256,
     Algorithm::RS384,
