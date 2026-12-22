@@ -603,7 +603,8 @@ mod tests {
         assert!(ctx
             .outcome
             .blocked_entities
-            .contains(&"AWS_ACCESS_KEY".to_string()));
+            .iter()
+            .any(|entity| entity == "AWS_ACCESS_KEY"));
     }
 
     #[test]

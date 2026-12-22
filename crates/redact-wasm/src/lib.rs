@@ -386,14 +386,14 @@ mod tests {
     fn supported_entities_lists_pattern_types_and_excludes_ner_types() {
         let engine = RedactEngine::new();
         let json = engine.supported_entities();
-        let parsed: Vec<String> = serde_json::from_str(&json).unwrap();
-        assert!(parsed.contains(&"EMAIL_ADDRESS".to_string()));
-        assert!(parsed.contains(&"US_SSN".to_string()));
-        assert!(parsed.contains(&"GENERIC_SECRET".to_string()));
-        assert!(parsed.contains(&"AWS_ACCESS_KEY".to_string()));
-        assert!(!parsed.contains(&"PERSON".to_string()));
-        assert!(!parsed.contains(&"ORGANIZATION".to_string()));
-        assert!(!parsed.contains(&"LOCATION".to_string()));
+        let parsed: Vec<&str> = serde_json::from_str(&json).unwrap();
+        assert!(parsed.contains(&"EMAIL_ADDRESS"));
+        assert!(parsed.contains(&"US_SSN"));
+        assert!(parsed.contains(&"GENERIC_SECRET"));
+        assert!(parsed.contains(&"AWS_ACCESS_KEY"));
+        assert!(!parsed.contains(&"PERSON"));
+        assert!(!parsed.contains(&"ORGANIZATION"));
+        assert!(!parsed.contains(&"LOCATION"));
         let mut sorted = parsed.clone();
         sorted.sort();
         assert_eq!(parsed, sorted);
