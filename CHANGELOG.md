@@ -21,12 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OIDC upgrade:** If you already set `auth.oidc.tenant_claim`, stdout and
   OTLP audit exports no longer start. Before upgrading, provision a JetStream
   stream for each tenant, set `audit.export: ledger`, configure `audit.ledger.url`
-  and `audit.ledger.tenants`, and enable audience validation.
+  and `audit.ledger.tenants`, and enable audience validation. Tokens must carry
+  `tenant_id`, `tid`, `tenant`, or the configured `tenant_claim`; a missing or
+  conflicting tenant is refused.
 - Preserve the [privacy API](crates/redact-gateway/openapi.yaml) routes. Bound multi-tenant
   work before storage and run scalar redaction on a bounded blocking pool.
 
 ### Fixed
 
+- OIDC tenant mapping now reads `tenant_id` when `auth.oidc.tenant_claim`
+  is unset. Tokens that omit a tenant, or that carry disagreeing tenant claims,
+  are refused instead of sharing the `default` partition.
+- OIDC now verifies EdDSA JWTs with OKP Ed25519 keys from the issuer's JWKS.
 - Mask anonymizer: `mask_start_chars + mask_end_chars` no longer overflows.
   Reveal counts whose sum exceeds `usize::MAX` (for example a redact-api
   request with `mask_start_chars: 18446744073709551615`) hung release builds;

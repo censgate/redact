@@ -61,7 +61,7 @@ The subject is `key:` plus the full SHA-256 hex of the key. Shared `api_keys` al
 
 The gateway validates:
 
-- Signature against JWKS (RS256/384/512, ES256/384; `alg: none` rejected)
+- Signature against JWKS (RS256/384/512, ES256/384, EdDSA; `alg: none` rejected)
 - `iss` against the configured issuer
 - Non-empty `sub` (required — subjectless tokens are rejected)
 - `exp` (with `leeway_secs` clock skew)
@@ -74,7 +74,7 @@ JWKS is cached and refreshed every `jwks_refresh_secs` (default 300). On a `kid`
 
 | Setting | Effect |
 |---------|--------|
-| `tenant_claim` | When configured, the claim must be a nonempty string and JetStream is required. Only if unset does the gateway try `tid`, then `tenant`, then `"default"`. |
+| `tenant_claim` | When configured, the claim must be a nonempty string and JetStream is required. Only if unset does the gateway try `tenant_id`, then `tid`, then `tenant`. A missing tenant, or tenant claims that disagree, is refused. |
 | `profile_claim` | String claim → preferred policy profile (wins over the profile header). |
 | `required_scopes` | Every listed scope must appear in `scope` / `scp`. |
 
@@ -152,7 +152,7 @@ Configure the API in Auth0 with that identifier as the audience, and mint access
 | Field | Source |
 |-------|--------|
 | `subject` | JWT `sub`, or API-key digest id |
-| `tenant` | Claim mapping or `"default"` |
+| `tenant` | OIDC claim mapping (`tenant_id`, `tid`, `tenant`, or `tenant_claim`); API-key tenant files; otherwise `"default"` for shared keys and `auth.mode: none` |
 | `profile` | Optional claim |
 | `scopes` | JWT scopes |
 | `mode` | `"none"`, `"api_key"`, or `"oidc"` |

@@ -604,7 +604,7 @@ mod tests {
             .outcome
             .blocked_entities
             .iter()
-            .any(|entity| entity == "AWS_ACCESS_KEY"));
+            .any(|name| name == "AWS_ACCESS_KEY"));
     }
 
     #[test]
