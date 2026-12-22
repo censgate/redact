@@ -89,7 +89,7 @@ cargo install redact-scan
 redact-scan --url postgres://reader@localhost/app --schema public --out report.json
 ```
 
-Crate: [`redact-scan`](https://crates.io/crates/redact-scan) 0.13.1.
+Crate: [`redact-scan`](https://crates.io/crates/redact-scan) 0.14.0.
 
 `--fail-on` exits 1 when findings match. `--include-samples` is a local sidecar
 only and cannot be combined with `--report-url`.
@@ -116,7 +116,7 @@ cargo install redact-verify
 redact-verify --pack <file> --pubkey <file> [--online] [--format json]
 ```
 
-Crate: [`redact-verify`](https://crates.io/crates/redact-verify) 0.13.1. `--online` does not dial the network.
+Crate: [`redact-verify`](https://crates.io/crates/redact-verify) 0.14.0. `--online` does not dial the network.
 
 Legacy pack exit **0** requires the six verification checks including R2
 (`pack_anchored`); range flags are informational. **1** on failure or R2
@@ -131,8 +131,8 @@ Library (version pin is updated by Prepare Release):
 
 ```toml
 [dependencies]
-redact-core = "0.13.1"
-redact-ner = "0.13.1"  # optional ONNX NER
+redact-core = "0.14.0"
+redact-ner = "0.14.0"  # optional ONNX NER
 ```
 
 ```rust

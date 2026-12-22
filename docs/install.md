@@ -27,7 +27,7 @@ cargo install redact-scan      # read-only Postgres PII discovery
 cargo install redact-verify    # offline ledger evidence-pack verifier
 ```
 
-Published crates: [`redact-scan`](https://crates.io/crates/redact-scan) · [`redact-verify`](https://crates.io/crates/redact-verify) (0.13.1).
+Published crates: [`redact-scan`](https://crates.io/crates/redact-scan) · [`redact-verify`](https://crates.io/crates/redact-verify) (0.14.0).
 
 ## From source
 
