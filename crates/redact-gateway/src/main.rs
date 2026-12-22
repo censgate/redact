@@ -85,7 +85,12 @@ enum Command {
     ///
     /// Prints one `{"shard_id":…,"commitment":…}` JSON object per shard. It
     /// connects to nothing and never prints the sealing key.
-    TokenStoreCommitment,
+    TokenStoreCommitment {
+        /// Write to this file instead of standard output. The image has no
+        /// shell to redirect it.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Run one bounded expiry-maintenance slice over an authorized inventory.
     ///
     /// Clears expired ciphertext of active or fully imported contexts; identity
@@ -212,11 +217,13 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::TokenStoreCommitment => {
-            print!(
-                "{}",
-                redact_gateway::server::token_store_commitment(&config)?
-            );
+        Command::TokenStoreCommitment { output } => {
+            let lines = redact_gateway::server::token_store_commitment(&config)?;
+            match output {
+                Some(path) => std::fs::write(&path, lines)
+                    .with_context(|| format!("could not write {}", path.display()))?,
+                None => print!("{lines}"),
+            }
             Ok(())
         }
         Command::CheckTokenStore => {

@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `redact-gateway token-store-commitment` prints the value to install in each
   indexed token shard, so the released image can prepare new databases.
+  `--output` writes it to a file.
 - `audit.ledger.tenants_from_token` admits every tenant named by a verified OIDC
   `tenant_claim`, so a new tenant needs no configuration change or restart.
   It is off by default and cannot be combined with `audit.ledger.tenants`.
