@@ -131,7 +131,7 @@ auth:
 
 audit:
   export: "off"                    # off | stdout | file | otlp | ledger
-  ledger: {url: "", tenants: [], nkey_file: null, mesh_mtls: false, ca_file: null}
+  ledger: {url: "", tenants: [], tenants_from_token: false, nkey_file: null, mesh_mtls: false, ca_file: null}
   file_path: null
   queue_capacity: 4096
   include_entity_types: true
@@ -254,7 +254,8 @@ Telemetry **transport** (exporters, endpoints, protocol, sampling, resource attr
 | Refuse | `vault.backend = vault_kv2` requires an address |
 | Refuse | `postgres` needs [indexed routing](../../crates/redact-token-store/README.md#standalone-postgresql), auth, durable DEK and positive TTL. The writer-drain flag is only for indexed `vault_kv2` migration. |
 | Refuse | `audit.export = file` requires a path |
-| Refuse | Indexed storage, tenant key files or explicit OIDC tenant mapping without `audit.export: ledger` and provisioned tenants |
+| Refuse | Indexed storage, tenant key files or explicit OIDC tenant mapping without `audit.export: ledger` and either `tenants` or `tenants_from_token` |
+| Refuse | `audit.ledger.tenants_from_token` together with a `tenants` list, or without OIDC, an audience and an explicit `tenant_claim` |
 | Refuse | `stream_holdback_bytes` must be greater than zero |
 | Refuse | `provider.forward_client_authorization` together with any auth mode other than `none` (the caller's `Authorization` header carries the gateway credential and would be forwarded to the provider) |
 | Refuse | Sealing key that is not valid base64, or that does not decode to exactly 32 bytes |
