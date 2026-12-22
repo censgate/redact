@@ -6,6 +6,7 @@ Related: [telemetry](telemetry.md) · [configuration](configuration.md) · [depl
 
 For indexed or explicitly tenant-scoped service, use [JetStream](jetstream.md).
 It emits one tenant-bound CBOR decision rather than the log stages below.
+Its `attrs.redactions` and `attrs.entity_types` cover only the request, not the response.
 See [operator attestations](../../crates/redact-verify/README.md#detached-control-attestations) for verification boundaries.
 
 ## Log event names

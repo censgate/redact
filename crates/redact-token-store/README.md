@@ -128,6 +128,9 @@ traffic, including NATS. Otherwise use [native TLS](../../docs/gateway/jetstream
 Supply `api-keys`, `dek`, `database-url`, `ca.crt` and `user.seed` at startup
 and restart replicas after credential changes. Shared keys represent one
 tenant; use tenant key files and matching stream subjects for multiple tenants.
+The Secret must include `ca.crt` even with `mesh_mtls: true`. It verifies
+PostgreSQL, not NATS. Set `sslmode=verify-full&sslrootcert=/run/redact/ca.crt`
+in the `database-url` query string.
 
 1. Apply the baseline and numbered migrations as described above, including
    `000001_lineage.sql`. Grant only the runtime permissions listed above.

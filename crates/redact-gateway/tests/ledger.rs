@@ -19,6 +19,7 @@ enum BrokerReply {
     Disconnect,
     WrongInbox,
     Ack(&'static str),
+    IsolatePermissionError,
 }
 
 struct Publication {
@@ -34,6 +35,9 @@ async fn fake_ledger_broker(
     let task = tokio::spawn(async move {
         let mut publications = Vec::new();
         let mut received_pong = false;
+        let isolate = matches!(replies.first(), Some(BrokerReply::IsolatePermissionError));
+        let mut healthy_inbox = None;
+        let mut denied_count = 0;
         while publications.len() < replies.len() || !received_pong {
             let (socket, _) = listener.accept().await.unwrap();
             let (reader, mut writer) = socket.into_split();
@@ -47,6 +51,7 @@ async fn fake_ledger_broker(
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).await.unwrap() == 0 {
+                    assert!(!isolate, "publisher closed the shared connection early");
                     break;
                 }
                 let fields: Vec<_> = line.split_ascii_whitespace().collect();
@@ -66,7 +71,9 @@ async fn fake_ledger_broker(
                     Some("PONG") => received_pong = true,
                     Some("HPUB") => {
                         assert_eq!(fields.len(), 5);
-                        assert_eq!(fields[1], "ledger.default.redact.request.processed");
+                        if !isolate {
+                            assert_eq!(fields[1], "ledger.default.redact.request.processed");
+                        }
                         let (prefix, sid) =
                             subscription.as_ref().expect("missing inbox subscription");
                         assert!(fields[2].starts_with(prefix));
@@ -89,6 +96,34 @@ async fn fake_ledger_broker(
                         });
                         match replies[publications.len() - 1] {
                             BrokerReply::Disconnect => break,
+                            BrokerReply::IsolatePermissionError => {
+                                match fields[1] {
+                                    "ledger.healthy.redact.request.processed" => {
+                                        assert!(
+                                            healthy_inbox.replace(fields[2].to_owned()).is_none(),
+                                            "healthy record was republished"
+                                        );
+                                    }
+                                    "ledger.denied.redact.request.processed" => denied_count += 1,
+                                    subject => panic!("unexpected subject: {subject}"),
+                                }
+                                if publications.len() >= 2 {
+                                    writer
+                                        .write_all(b"-ERR 'Permissions Violation for Publish to \"ledger.denied.redact.request.processed\"'\r\n")
+                                        .await
+                                        .unwrap();
+                                }
+                                if publications.len() == 2 {
+                                    assert_eq!(denied_count, 1);
+                                    let inbox = healthy_inbox
+                                        .as_ref()
+                                        .expect("healthy record not in flight");
+                                    let body = r#"{"stream":"REDACT_TEST","seq":1}"#;
+                                    let ack =
+                                        format!("MSG {inbox} {sid} {}\r\n{body}\r\n", body.len());
+                                    writer.write_all(ack.as_bytes()).await.unwrap();
+                                }
+                            }
                             reply => {
                                 let (subject, body) = match reply {
                                     BrokerReply::WrongInbox => (
@@ -96,7 +131,8 @@ async fn fake_ledger_broker(
                                         r#"{"stream":"REDACT_TEST","seq":1}"#,
                                     ),
                                     BrokerReply::Ack(body) => (fields[2].to_owned(), body),
-                                    BrokerReply::Disconnect => unreachable!(),
+                                    BrokerReply::Disconnect
+                                    | BrokerReply::IsolatePermissionError => unreachable!(),
                                 };
                                 writer
                                     .write_all(
@@ -182,6 +218,54 @@ async fn ledger_accepts_a_valid_ack() {
         true,
     )
     .await;
+}
+
+#[tokio::test]
+async fn ledger_publish_permission_error_preserves_concurrent_healthy_ack() {
+    let (url, broker) = fake_ledger_broker(vec![BrokerReply::IsolatePermissionError; 4]).await;
+    let mut config = ResolvedConfig::default();
+    config.audit.export = AuditExport::Ledger;
+    config.audit.ledger.url = url;
+    config
+        .audit
+        .ledger
+        .tenants
+        .extend(["denied".into(), "healthy".into()]);
+    let audit = redact_gateway::audit::build_dispatcher(&config.audit, None).unwrap();
+    for tenant in ["denied", "healthy"] {
+        audit.emit(AuditEvent::from_outcome(
+            &Default::default(),
+            AuditContext {
+                tenant: tenant.into(),
+                action: "redact".into(),
+                ..Default::default()
+            },
+        ));
+    }
+    let (result, publications) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(audit.shutdown(), broker)
+    })
+    .await
+    .expect("audit delivery timed out");
+    let publications = publications.unwrap();
+    assert!(result.is_err());
+    assert_eq!(audit.dropped(), 1);
+    let denied: Vec<_> = publications
+        .iter()
+        .filter(|publication| publication.id.starts_with("denied/"))
+        .collect();
+    assert_eq!(denied.len(), 3);
+    assert!(denied
+        .iter()
+        .all(|publication| publication.id == denied[0].id
+            && publication.payload == denied[0].payload));
+    assert_eq!(
+        publications
+            .iter()
+            .filter(|publication| publication.id.starts_with("healthy/"))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
