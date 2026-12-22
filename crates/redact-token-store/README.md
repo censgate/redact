@@ -151,7 +151,7 @@ in the `database-url` query string.
    gateway image can do the same from `gateway.yaml` and its sealing key, without
    connecting to anything. `redact-gateway --config gateway.yaml
    token-store-commitment` prints one `{"shard_id":…,"commitment":…}` line per
-   shard. As the
+   shard, or writes them to a file with `--output`. As the
    migration role, insert the result and each database's own logical ID once:
 
    ```sql
