@@ -17,6 +17,11 @@ use tracing::{debug, info, warn};
 /// Pad buckets used when the ONNX `input_ids` sequence dim is dynamic.
 /// Fixed-length exports keep `max_seq_length` (default 512).
 const PAD_BUCKETS: &[usize] = &[32, 64, 128, 256, 512];
+/// Tokens two neighbouring windows share. An entity shorter than this is whole
+/// in at least one of them.
+const WINDOW_OVERLAP: usize = 64;
+/// Longest text scanned, in tokens. Longer text is an error, never a partial scan.
+const DEFAULT_MAX_TOKENS: usize = 32_768;
 const DEFAULT_SESSION_POOL: usize = 2;
 const MAX_SESSION_POOL: usize = 4;
 
@@ -70,6 +75,29 @@ pub(crate) fn clamp_session_pool_size(raw: Option<&str>) -> usize {
             Ok(n) if n >= 1 => n.min(MAX_SESSION_POOL),
             _ => DEFAULT_SESSION_POOL,
         },
+    }
+}
+
+/// Parse `CENSGATE_NER_MAX_TOKENS` (default 32768).
+pub(crate) fn parse_max_tokens(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(DEFAULT_MAX_TOKENS)
+}
+
+/// Token ranges that together cover `len` tokens, each at most `size` long.
+pub(crate) fn windows(len: usize, size: usize) -> Vec<std::ops::Range<usize>> {
+    let size = size.max(1);
+    let step = size - WINDOW_OVERLAP.min(size / 2);
+    let mut out = Vec::new();
+    let mut start = 0;
+    loop {
+        let end = (start + size).min(len);
+        out.push(start..end);
+        if end == len {
+            return out;
+        }
+        start += step;
     }
 }
 
@@ -779,29 +807,81 @@ impl NerRecognizer {
     /// Run NER with an explicit pad length. Used to prove bucketed pad matches
     /// fixed-512 detections on the same model.
     pub fn analyze_padded(&self, text: &str, pad: usize) -> Result<Vec<RecognizerResult>> {
+        self.scan(text, |tokens| {
+            pad.max(tokens).min(self.config.max_seq_length)
+        })
+    }
+
+    /// Scan all of `text`. The model reads at most `max_seq_length` tokens at
+    /// once, so longer text goes through in overlapping windows. An entity
+    /// found in any window counts.
+    fn scan(&self, text: &str, pad_to: impl Fn(usize) -> usize) -> Result<Vec<RecognizerResult>> {
         if !self.is_available() {
             return Ok(vec![]);
         }
         let tokenizer = self.tokenizer.as_ref().unwrap();
-        let mut encoding = tokenizer.encode(text, true)?;
         let pad_id = tokenizer.get_padding_id().unwrap_or(0);
-        let target = pad.max(encoding.ids.len()).min(self.config.max_seq_length);
-        encoding.pad_to_length(target, pad_id);
-        let logits = self.infer(&encoding.ids, &encoding.attention_mask)?;
-        let mut predictions = Vec::new();
-        let mut probabilities = Vec::new();
-        for token_logits in &logits {
-            let probs = Self::softmax(token_logits);
-            let (pred_id, &max_prob) = probs
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
-                .unwrap();
-            predictions.push(pred_id);
-            probabilities.push(max_prob);
+        let encoding = {
+            let _tok = redact_core::operations_enabled()
+                .then(|| tracing::info_span!("redact.gateway.detect.tokenizer").entered());
+            tokenizer.encode(text, true)?
+        };
+        let limit = parse_max_tokens(std::env::var("CENSGATE_NER_MAX_TOKENS").ok().as_deref());
+        if encoding.ids.len() > limit {
+            return Err(anyhow!(
+                "text has {} tokens; the limit is {limit} (CENSGATE_NER_MAX_TOKENS)",
+                encoding.ids.len()
+            ));
         }
-        Ok(self.parse_bio_tags(text, &predictions, &probabilities, &encoding.offsets))
+
+        let mut results = Vec::new();
+        for mut window in encoding.windows(self.config.max_seq_length) {
+            window.pad_to_length(pad_to(window.ids.len()), pad_id);
+            let logits = self.infer(&window.ids, &window.attention_mask)?;
+            let _decode = redact_core::operations_enabled()
+                .then(|| tracing::info_span!("redact.gateway.detect.decode").entered());
+            let (predictions, probabilities): (Vec<usize>, Vec<f32>) = logits
+                .iter()
+                .map(|token_logits| {
+                    let probs = Self::softmax(token_logits);
+                    let (pred_id, &max_prob) = probs
+                        .iter()
+                        .enumerate()
+                        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
+                        .unwrap();
+                    (pred_id, max_prob)
+                })
+                .unzip();
+            results.extend(self.parse_bio_tags(
+                text,
+                &predictions,
+                &probabilities,
+                &window.offsets,
+            ));
+        }
+        Ok(merge_windows(results))
     }
+}
+
+/// Neighbouring windows report the entities they share twice, and one of them
+/// may have seen only part of an entity. Spans that overlap become one, with
+/// the type of the longest.
+fn merge_windows(mut results: Vec<RecognizerResult>) -> Vec<RecognizerResult> {
+    results.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+    let mut out: Vec<RecognizerResult> = Vec::with_capacity(results.len());
+    for r in results {
+        match out.last_mut() {
+            Some(prev) if r.start < prev.end => {
+                if r.end - r.start > prev.end - prev.start {
+                    prev.entity_type = r.entity_type;
+                }
+                prev.end = prev.end.max(r.end);
+                prev.score = prev.score.max(r.score);
+            }
+            _ => out.push(r),
+        }
+    }
+    out
 }
 
 impl Recognizer for NerRecognizer {
@@ -819,51 +899,9 @@ impl Recognizer for NerRecognizer {
     }
 
     fn analyze(&self, text: &str, _language: &str) -> Result<Vec<RecognizerResult>> {
-        // Check if NER is available
-        if !self.is_available() {
-            return Ok(vec![]);
-        }
-
-        let tokenizer = self.tokenizer.as_ref().unwrap();
-
-        let encoding = {
-            let _tok = redact_core::operations_enabled()
-                .then(|| tracing::info_span!("redact.gateway.detect.tokenizer").entered());
-            let mut encoding = tokenizer.encode(text, true)?;
-            let pad_id = tokenizer.get_padding_id().unwrap_or(0);
-            let target = pad_length(
-                encoding.ids.len(),
-                self.config.max_seq_length,
-                self.dynamic_seq,
-            );
-            encoding.pad_to_length(target, pad_id);
-            encoding
-        };
-
-        // Run inference
-        let logits = self.infer(&encoding.ids, &encoding.attention_mask)?;
-
-        let results = {
-            let _decode = redact_core::operations_enabled()
-                .then(|| tracing::info_span!("redact.gateway.detect.decode").entered());
-            let mut predictions = Vec::new();
-            let mut probabilities = Vec::new();
-
-            for token_logits in &logits {
-                let probs = Self::softmax(token_logits);
-                let (pred_id, &max_prob) = probs
-                    .iter()
-                    .enumerate()
-                    .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
-                    .unwrap();
-                predictions.push(pred_id);
-                probabilities.push(max_prob);
-            }
-
-            self.parse_bio_tags(text, &predictions, &probabilities, &encoding.offsets)
-        };
-
-        Ok(results)
+        self.scan(text, |tokens| {
+            pad_length(tokens, self.config.max_seq_length, self.dynamic_seq)
+        })
     }
 
     fn supports_language(&self, language: &str) -> bool {
@@ -1068,6 +1106,58 @@ mod tests {
         assert_eq!(pad_length(10, 64, true), 32);
         assert_eq!(pad_length(40, 64, true), 64);
         assert_eq!(pad_length(80, 64, true), 64);
+    }
+
+    #[test]
+    fn windows_cover_everything_and_overlap() {
+        assert_eq!(windows(0, 510), vec![0..0]);
+        assert_eq!(windows(510, 510), vec![0..510]);
+        for (len, size) in [(511, 510), (5_000, 510), (957, 510), (100, 8), (9, 1)] {
+            let got = windows(len, size);
+            assert_eq!((got[0].start, got[got.len() - 1].end), (0, len));
+            for pair in got.windows(2) {
+                assert!(pair[0].len() == size && pair[1].len() <= size);
+                assert_eq!(
+                    pair[0].end - pair[1].start,
+                    WINDOW_OVERLAP.min(size / 2),
+                    "{len} {size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn windows_report_a_shared_entity_once_and_whole() {
+        let found = |entity: EntityType, start, end, score| {
+            RecognizerResult::new(entity, start, end, score, "NerRecognizer")
+        };
+        // The first window ends inside "Ada Lovelace".
+        let got = merge_windows(vec![
+            found(EntityType::Location, 0, 5, 0.9),
+            found(EntityType::Organization, 10, 13, 0.95),
+            found(EntityType::Person, 10, 22, 0.8),
+            found(EntityType::Person, 30, 35, 0.8),
+        ]);
+        let got: Vec<_> = got
+            .into_iter()
+            .map(|r| (r.entity_type, r.start, r.end))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (EntityType::Location, 0, 5),
+                (EntityType::Person, 10, 22),
+                (EntityType::Person, 30, 35),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_max_tokens_default_and_override() {
+        assert_eq!(parse_max_tokens(None), DEFAULT_MAX_TOKENS);
+        assert_eq!(parse_max_tokens(Some("0")), DEFAULT_MAX_TOKENS);
+        assert_eq!(parse_max_tokens(Some("nope")), DEFAULT_MAX_TOKENS);
+        assert_eq!(parse_max_tokens(Some(" 1000 ")), 1000);
     }
 
     #[test]

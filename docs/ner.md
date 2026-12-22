@@ -53,6 +53,12 @@ When the ONNX `input_ids` sequence dim is dynamic, pad to buckets
 multi-thread worker via `block_in_place` (parks that worker; Tokio may
 spawn a replacement). Current-thread tests stay in-place.
 
+Long text is scanned in full. The model reads 512 tokens at a time, so longer
+text goes through in windows that overlap by 64 tokens, and an entity found in
+any window counts. Time grows with length: roughly 2 seconds per 512 tokens on
+one core. Text over `CENSGATE_NER_MAX_TOKENS` (default 32768, about 130 KB of
+English) is refused with an error. Split longer documents before sending them.
+
 ## Recommended models
 
 | Model | Size | Use case |

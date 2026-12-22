@@ -220,7 +220,7 @@ fn test_ner_character_offsets() -> Result<()> {
     Ok(())
 }
 
-/// Test NER with long text (max sequence length handling)
+/// Names anywhere in a text longer than the model's window are found.
 #[test]
 #[ignore] // Requires model
 fn test_ner_long_text() -> Result<()> {
@@ -230,30 +230,38 @@ fn test_ner_long_text() -> Result<()> {
         return Ok(());
     }
 
-    let model_path = format!("{}/model.onnx", model_dir);
-    let config = NerConfig {
-        model_path,
-        tokenizer_path: Some(format!("{}/tokenizer.json", model_dir)),
-        min_confidence: 0.7,
-        max_seq_length: 128, // Test with smaller sequence length
-        ..Default::default()
-    };
+    // Uses the label order in the model's own config.json.
+    let recognizer = NerRecognizer::from_file(format!("{}/model.onnx", model_dir))?;
 
-    let recognizer = NerRecognizer::from_config(config)?;
+    let filler = "The committee reviewed the quarterly figures and agreed to continue. ";
+    // From well inside the first window, across its end, to far beyond it.
+    for before in [0, 20, 36, 37, 38, 39, 40, 41, 42, 43, 60, 150] {
+        let text = format!(
+            "{}John Smith lives in Paris. {}",
+            filler.repeat(before),
+            filler.repeat(5)
+        );
+        let found = recognizer.analyze(&text, "en")?;
+        // The model may call a full name one person or two.
+        for (word, entity) in [
+            ("John", EntityType::Person),
+            ("Smith", EntityType::Person),
+            ("Paris", EntityType::Location),
+        ] {
+            let start = text.find(word).unwrap();
+            let hits = found
+                .iter()
+                .filter(|r| {
+                    r.entity_type == entity && r.start <= start && r.end >= start + word.len()
+                })
+                .count();
+            assert_eq!(hits, 1, "{word} after {before} sentences");
+        }
+        assert!(found.len() <= 3, "after {before} sentences: {found:?}");
+    }
 
-    // Create a long text with entities throughout
-    let long_text = "John Smith works at Microsoft. Jane Doe works at Apple. \
-                     Bob Johnson works at Google. Alice Williams works at Amazon. \
-                     Charlie Brown works at Facebook. Diana Prince works at Tesla. \
-                     This text exceeds 512 tokens when tokenized, testing truncation.";
-
-    let results = recognizer.analyze(long_text, "en")?;
-
-    // Should detect at least the entities within max_seq_length
-    assert!(
-        !results.is_empty(),
-        "Should detect entities even in long text"
-    );
+    let error = recognizer.analyze(&filler.repeat(4_000), "en").unwrap_err();
+    assert!(error.to_string().contains("CENSGATE_NER_MAX_TOKENS"));
 
     Ok(())
 }
