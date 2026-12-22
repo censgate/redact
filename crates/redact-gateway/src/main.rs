@@ -81,6 +81,11 @@ enum Command {
     ValidateConfig,
     /// Check indexed storage prerequisites without serving or migrating contexts.
     CheckTokenStore,
+    /// Print the generation commitment to install in each indexed token shard.
+    ///
+    /// Prints one `{"shard_id":…,"commitment":…}` JSON object per shard. It
+    /// connects to nothing and never prints the sealing key.
+    TokenStoreCommitment,
     /// Run one bounded expiry-maintenance slice over an authorized inventory.
     ///
     /// Clears expired ciphertext of active or fully imported contexts; identity
@@ -204,6 +209,13 @@ async fn main() -> Result<()> {
                 config.policy.profiles.len(),
                 config.policy.default_profile,
                 config.source.as_str()
+            );
+            Ok(())
+        }
+        Command::TokenStoreCommitment => {
+            print!(
+                "{}",
+                redact_gateway::server::token_store_commitment(&config)?
             );
             Ok(())
         }

@@ -147,7 +147,11 @@ in the `database-url` query string.
      cargo run --quiet -p redact-token-store --example configuration -- --greenfield
    ```
 
-   For multiple shards supply `[shard_ids, ownership]` as JSON instead. As the
+   For multiple shards supply `[shard_ids, ownership]` as JSON instead. The
+   gateway image can do the same from `gateway.yaml` and its sealing key, without
+   connecting to anything. `redact-gateway --config gateway.yaml
+   token-store-commitment` prints one `{"shard_id":…,"commitment":…}` line per
+   shard. As the
    migration role, insert the result and each database's own logical ID once:
 
    ```sql

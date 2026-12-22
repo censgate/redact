@@ -39,6 +39,24 @@ fn connection_options(url: &str) -> Result<PgConnectOptions, TokenMapError> {
     Ok(options.extra_float_digits(None))
 }
 
+/// The non-secret generation commitment for these settings and this key.
+///
+/// # Errors
+/// Rejects settings that cannot be serialized.
+pub fn commitment(
+    settings: &crate::config::IndexedTokenSettings,
+    dek: &Dek,
+) -> Result<String, TokenMapError> {
+    let routing = serde_json::to_vec(&(&settings.shard_ids, &settings.ownership))
+        .map_err(|_| failure(Error::Invalid))?;
+    let key = dek.token_store_key();
+    Ok(if settings.legacy_writers_drained {
+        Vault::configuration_commitment(&key, &routing)
+    } else {
+        Vault::greenfield_commitment(&key, &routing)
+    })
+}
+
 /// Build bounded shard pools and validate their operator-installed generation.
 ///
 /// # Errors
@@ -50,16 +68,10 @@ pub async fn build(
     dek: Arc<Dek>,
     ttl_secs: u64,
 ) -> Result<IndexedStore, TokenMapError> {
-    let routing = serde_json::to_vec(&(&settings.shard_ids, &settings.ownership))
-        .map_err(|_| failure(Error::Invalid))?;
     if settings.legacy_writers_drained != source.is_some() || ttl_secs == 0 {
         return Err(failure(Error::Invalid));
     }
-    let commitment = if source.is_some() {
-        Vault::configuration_commitment(&dek.token_store_key(), &routing)
-    } else {
-        Vault::greenfield_commitment(&dek.token_store_key(), &routing)
-    };
+    let commitment = commitment(settings, &dek)?;
     let mut shards = Vec::new();
     for (id, env_name) in settings.shard_ids.iter().zip(&settings.connection_env) {
         let url = std::env::var(env_name).map_err(unavailable)?;
