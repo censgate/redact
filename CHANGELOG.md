@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `redact-gateway token-store-commitment` prints the value to install in each
   indexed token shard, so the released image can prepare new databases.
+  `--output` writes it to a file.
 
 ### Changed
 

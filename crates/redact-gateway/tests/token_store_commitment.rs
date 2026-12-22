@@ -19,7 +19,7 @@ audit:
     tenants: [default]
 "#;
 
-fn run(key: Option<&str>) -> Output {
+fn run(key: Option<&str>, arguments: &[&str]) -> Output {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("gateway.yaml");
     let ownership: Vec<usize> = (0..256).map(|bucket| bucket % 2).collect();
@@ -34,7 +34,8 @@ fn run(key: Option<&str>) -> Output {
         .env("CENSGATE_API_KEYS", "synthetic-caller")
         .arg("--config")
         .arg(&path)
-        .arg("token-store-commitment");
+        .arg("token-store-commitment")
+        .args(arguments);
     if let Some(key) = key {
         command.env("CENSGATE_TOKEN_DEK", key);
     }
@@ -44,7 +45,7 @@ fn run(key: Option<&str>) -> Output {
 #[test]
 fn prints_the_commitment_that_startup_expects_and_never_the_key() {
     let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
-    let output = run(Some(&key));
+    let output = run(Some(&key), &[]);
     let printed = String::from_utf8(output.stdout).unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{errors}");
@@ -61,11 +62,17 @@ fn prints_the_commitment_that_startup_expects_and_never_the_key() {
             .map(|id| serde_json::json!({"shard_id": id, "commitment": expected}))
     );
     assert!(!printed.contains(&key) && !errors.contains(&key));
+
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("commitment");
+    let output = run(Some(&key), &["--output", file.to_str().unwrap()]);
+    assert!(output.status.success() && output.stdout.is_empty());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), printed);
 }
 
 #[test]
 fn refuses_to_commit_to_a_generated_key() {
-    let output = run(None);
+    let output = run(None, &[]);
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
 }
