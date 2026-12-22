@@ -28,6 +28,30 @@ pub struct GatewayServer {
     state: AppState,
 }
 
+/// One line per shard with its ID and commitment, for the operator to install.
+/// Opens no connection. The commitment is keyed and does not reveal the key.
+///
+/// # Errors
+/// Rejects invalid or non-indexed configuration. Validation also refuses a
+/// missing sealing key, which `build_dek` would otherwise replace with a
+/// generated one and so commit the databases to a lost key.
+pub fn token_store_commitment(config: &ResolvedConfig) -> Result<String> {
+    config.validate()?;
+    let settings = config
+        .vault
+        .indexed
+        .as_ref()
+        .context("token-store-commitment requires an indexed configuration")?;
+    let dek = build_dek(config)?;
+    let commitment = crate::vault::indexed::commitment(settings, &dek)
+        .context("could not compute the token-store commitment")?;
+    Ok(settings
+        .shard_ids
+        .iter()
+        .map(|id| serde_json::json!({"shard_id": id, "commitment": commitment}).to_string() + "\n")
+        .collect())
+}
+
 /// Check an indexed candidate configuration without serving, loading NER,
 /// contacting the inference provider or mutating token records. Source auth may
 /// log in/renew credentials. This cannot prove the operator's writer drain.
