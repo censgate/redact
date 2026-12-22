@@ -171,8 +171,8 @@ async fn memory_register_predecessor_is_serialized() {
     right.expect("register caller-c");
     let lineage = store.get_lineage("tenant", "caller-a").await.unwrap();
     assert_eq!(lineage.predecessors.len(), 2);
-    assert!(lineage.predecessors.contains(&"caller-b".to_string()));
-    assert!(lineage.predecessors.contains(&"caller-c".to_string()));
+    assert!(lineage.predecessors.iter().any(|name| name == "caller-b"));
+    assert!(lineage.predecessors.iter().any(|name| name == "caller-c"));
 }
 
 #[tokio::test]
@@ -1097,7 +1097,7 @@ mod kv2_mock {
             .register_predecessor("default", "caller-a", "caller-c")
             .await
             .unwrap();
-        assert!(lineage.predecessors.contains(&"caller-b".to_string()));
-        assert!(lineage.predecessors.contains(&"caller-c".to_string()));
+        assert!(lineage.predecessors.iter().any(|name| name == "caller-b"));
+        assert!(lineage.predecessors.iter().any(|name| name == "caller-c"));
     }
 }
