@@ -58,7 +58,22 @@ impl RecognizerRegistry {
 
     /// Analyze text using all recognizers
     pub fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>> {
+        self.analyze_with_replacement_guard(text, language, &|_, _| true)
+    }
+
+    /// Analyze text, allowing the caller to veto a supplemental result's
+    /// replacement of each original result it contains.
+    ///
+    /// # Errors
+    /// Returns an error if a recognizer cannot analyze the text.
+    pub(crate) fn analyze_with_replacement_guard(
+        &self,
+        text: &str,
+        language: &str,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+    ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
+        let mut supplemental = Vec::new();
 
         for recognizer in &self.recognizers {
             // Skip recognizers that don't support the language
@@ -66,18 +81,16 @@ impl RecognizerRegistry {
                 continue;
             }
 
-            let results = recognizer.analyze(text, language).with_context(|| {
-                format!("Failed to analyze with recognizer: {}", recognizer.name())
-            })?;
-
+            let (results, extra) = recognizer
+                .analyze_with_supplemental(text, language)
+                .with_context(|| {
+                    format!("Failed to analyze with recognizer: {}", recognizer.name())
+                })?;
             all_results.extend(results);
+            supplemental.extend(extra);
         }
 
-        // Sort and resolve overlaps
-        all_results.sort();
-        let resolved = self.resolve_overlaps(all_results);
-
-        Ok(resolved)
+        Ok(self.resolve_with_supplemental(all_results, supplemental, can_replace))
     }
 
     /// Analyze text using only specific entity types
@@ -88,6 +101,7 @@ impl RecognizerRegistry {
         entity_types: &[EntityType],
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
+        let mut supplemental = Vec::new();
 
         // Get unique recognizers that support the requested entities
         let mut used_recognizers = std::collections::HashSet::new();
@@ -105,9 +119,11 @@ impl RecognizerRegistry {
                 continue;
             }
 
-            let results = recognizer.analyze(text, language).with_context(|| {
-                format!("Failed to analyze with recognizer: {}", recognizer.name())
-            })?;
+            let (results, extra) = recognizer
+                .analyze_with_supplemental(text, language)
+                .with_context(|| {
+                    format!("Failed to analyze with recognizer: {}", recognizer.name())
+                })?;
 
             // Filter to only requested entity types
             let filtered: Vec<_> = results
@@ -116,12 +132,45 @@ impl RecognizerRegistry {
                 .collect();
 
             all_results.extend(filtered);
+            supplemental.extend(
+                extra
+                    .into_iter()
+                    .filter(|r| entity_types.contains(&r.entity_type)),
+            );
         }
 
-        all_results.sort();
-        let resolved = self.resolve_overlaps(all_results);
+        Ok(self.resolve_with_supplemental(all_results, supplemental, &|_, _| true))
+    }
 
-        Ok(resolved)
+    fn resolve_with_supplemental(
+        &self,
+        mut all_results: Vec<RecognizerResult>,
+        mut supplemental: Vec<RecognizerResult>,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+    ) -> Vec<RecognizerResult> {
+        all_results.sort();
+        let mut resolved = self.resolve_overlaps(all_results);
+        if !supplemental.is_empty() {
+            supplemental.retain(|candidate| {
+                !resolved.iter().any(|primary| {
+                    primary.overlaps_with(candidate)
+                        && !(strictly_contains(candidate, primary)
+                            && candidate.entity_type != EntityType::Url
+                            && Self::prefers(primary, candidate)
+                            && can_replace(primary, candidate))
+                })
+            });
+            supplemental.sort();
+            let supplemental = self.resolve_overlaps(supplemental);
+            resolved.retain(|primary| {
+                !supplemental
+                    .iter()
+                    .any(|candidate| strictly_contains(candidate, primary))
+            });
+            resolved.extend(supplemental);
+            resolved.sort();
+        }
+        resolved
     }
 
     /// Resolve overlapping detections using a multi-factor scoring approach.
@@ -170,31 +219,9 @@ impl RecognizerRegistry {
 
             for &idx in &group[1..] {
                 let candidate = &results[idx];
-
-                // Check suppression rules first
-                if best.entity_type.is_suppressed_by(&candidate.entity_type) {
+                if Self::prefers(best, candidate) {
                     best = candidate;
                     best_idx = idx;
-                    continue;
-                }
-
-                if candidate.entity_type.is_suppressed_by(&best.entity_type) {
-                    continue;
-                }
-
-                // Calculate combined scores
-                let best_combined = Self::combined_score(best);
-                let candidate_combined = Self::combined_score(candidate);
-
-                if candidate_combined > best_combined {
-                    best = candidate;
-                    best_idx = idx;
-                } else if (candidate_combined - best_combined).abs() < 0.05 {
-                    // Scores are close - prefer longer match (more context)
-                    if candidate.len() > best.len() {
-                        best = candidate;
-                        best_idx = idx;
-                    }
                 }
             }
 
@@ -207,6 +234,19 @@ impl RecognizerRegistry {
         }
 
         resolved
+    }
+
+    fn prefers(best: &RecognizerResult, candidate: &RecognizerResult) -> bool {
+        if best.entity_type.is_suppressed_by(&candidate.entity_type) {
+            return true;
+        }
+        if candidate.entity_type.is_suppressed_by(&best.entity_type) {
+            return false;
+        }
+        let best_combined = Self::combined_score(best);
+        let candidate_combined = Self::combined_score(candidate);
+        candidate_combined > best_combined
+            || ((candidate_combined - best_combined).abs() < 0.05 && candidate.len() > best.len())
     }
 
     /// Calculate a combined score from confidence and entity specificity.
@@ -232,6 +272,10 @@ impl RecognizerRegistry {
             entity_coverage,
         }
     }
+}
+
+fn strictly_contains(outer: &RecognizerResult, inner: &RecognizerResult) -> bool {
+    outer.contains(inner) && (outer.start < inner.start || outer.end > inner.end)
 }
 
 impl Default for RecognizerRegistry {
@@ -310,6 +354,44 @@ mod tests {
         // Both have same specificity (Person = 85), so higher confidence wins
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].score, 0.9);
+    }
+
+    #[test]
+    fn supplemental_winners_only_replace_contained_primary_spans() {
+        let registry = RecognizerRegistry::new();
+        let hit = |start, end, score| {
+            RecognizerResult::new(EntityType::PhoneNumber, start, end, score, "test")
+        };
+        let prior = hit(5, 10, 0.7);
+        let second = hit(14, 16, 0.5);
+        let full = hit(2, 11, 0.8);
+        let other = hit(19, 26, 0.9);
+        let result = registry.resolve_with_supplemental(
+            vec![prior.clone(), second.clone()],
+            vec![
+                hit(5, 10, 1.0),
+                hit(8, 17, 1.0),
+                full.clone(),
+                hit(12, 22, 0.5),
+                other.clone(),
+            ],
+            &|_, _| true,
+        );
+        assert_eq!(result, [full.clone(), second, other]);
+        let vetoed = registry.resolve_with_supplemental(
+            vec![prior.clone()],
+            vec![hit(5, 10, 1.0), hit(2, 11, 0.4), full],
+            &|_, _| false,
+        );
+        assert_eq!(vetoed.as_slice(), std::slice::from_ref(&prior));
+        assert_eq!(
+            registry.resolve_with_supplemental(
+                vec![prior.clone()],
+                vec![RecognizerResult::new(EntityType::Url, 2, 11, 1.0, "test")],
+                &|_, _| true,
+            ),
+            [prior],
+        );
     }
 
     #[test]

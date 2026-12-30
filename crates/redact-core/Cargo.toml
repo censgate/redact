@@ -19,6 +19,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 regex = { workspace = true }
+regex-automata = { workspace = true }
+regex-syntax = { workspace = true }
 lazy_static = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

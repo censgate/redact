@@ -3464,6 +3464,8 @@ dependencies = [
  "rand 0.10.4",
  "rayon",
  "regex",
+ "regex-automata",
+ "regex-syntax",
  "serde",
  "serde_json",
  "sha2 0.11.3",

@@ -9,6 +9,8 @@ pub mod pattern;
 /// Recognizer registry.
 pub mod registry;
 pub mod validation;
+/// Supplementary Unicode word-edge matching for regex recognizers.
+pub mod word_edges;
 
 pub use generic::{evaluate_generic_candidate, GenericSecretRecognizer};
 pub use registry::RecognizerRegistry;
@@ -28,6 +30,19 @@ pub trait Recognizer: Send + Sync + Debug {
 
     /// Analyze text and return detected entities
     fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>>;
+
+    /// Return primary and supplementary results separately. The registry
+    /// resolves the primary results before considering supplementary matches.
+    ///
+    /// # Errors
+    /// Returns an error if the recognizer cannot analyze the text.
+    fn analyze_with_supplemental(
+        &self,
+        text: &str,
+        language: &str,
+    ) -> Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
+        Ok((self.analyze(text, language)?, Vec::new()))
+    }
 
     /// Get the minimum confidence score for this recognizer
     fn min_score(&self) -> f32 {

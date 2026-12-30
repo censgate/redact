@@ -2,11 +2,11 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
+use super::word_edges::{RelaxedWordEdges, WordEdgeRegex};
 use super::{validation::validate_entity, Recognizer, RecognizerResult};
 use crate::types::EntityType;
 use anyhow::Result;
 use lazy_static::lazy_static;
-use regex::Regex;
 use std::collections::HashMap;
 
 /// A built-in detection pattern expressed as data.
@@ -220,7 +220,7 @@ pub struct PatternRecognizer {
 
 #[derive(Debug, Clone)]
 struct CompiledPattern {
-    regex: Regex,
+    regex: WordEdgeRegex,
     score: f32,
     context_words: Vec<String>,
 }
@@ -257,7 +257,7 @@ impl PatternRecognizer {
         pattern: &str,
         score: f32,
     ) -> Result<()> {
-        let regex = Regex::new(pattern)?;
+        let regex = WordEdgeRegex::new(pattern)?;
         let compiled = CompiledPattern {
             regex,
             score,
@@ -275,7 +275,7 @@ impl PatternRecognizer {
         score: f32,
         context_words: Vec<String>,
     ) -> Result<()> {
-        let regex = Regex::new(pattern)?;
+        let regex = WordEdgeRegex::new(pattern)?;
         let compiled = CompiledPattern {
             regex,
             score,
@@ -752,27 +752,44 @@ impl Recognizer for PatternRecognizer {
         &SUPPORTED
     }
 
-    fn analyze(&self, text: &str, _language: &str) -> Result<Vec<RecognizerResult>> {
+    fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>> {
+        let (mut results, supplemental) = self.analyze_with_supplemental(text, language)?;
+        results.extend(supplemental);
+        Ok(results)
+    }
+
+    fn analyze_with_supplemental(
+        &self,
+        text: &str,
+        _language: &str,
+    ) -> Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
         let _span = crate::operations_enabled()
             .then(|| tracing::info_span!("redact.gateway.detect.patterns").entered());
-        let mut results = Vec::new();
+        let mut primary = Vec::new();
+        let mut supplemental = Vec::new();
+        let edges = RelaxedWordEdges::new(text);
 
         for (entity_type, patterns) in &self.patterns {
+            // Prefer group 1 only for patterns that capture a value-only
+            // span (HTTP Basic credentials; padded AWS Bedrock keys).
+            // PII patterns such as AGE also have a group 1 — using it
+            // globally would shrink those spans to the digits alone.
+            let group = match entity_type {
+                EntityType::HttpBasicAuth
+                | EntityType::AwsAccessKey
+                | EntityType::EmailAddress
+                | EntityType::CreditCard
+                | EntityType::IbanCode
+                | EntityType::UsBankNumber => 1,
+                _ => 0,
+            };
+            let relaxed = !edges.is_empty()
+                && !matches!(entity_type, EntityType::UsZipCode | EntityType::DomainName);
             for pattern in patterns {
-                for capture in pattern.regex.captures_iter(text) {
-                    // Prefer group 1 only for patterns that capture a value-only
-                    // span (HTTP Basic credentials; padded AWS Bedrock keys).
-                    // PII patterns such as AGE also have a group 1 — using it
-                    // globally would shrink those spans to the digits alone.
-                    if let Some(matched) = match entity_type {
-                        EntityType::HttpBasicAuth
-                        | EntityType::AwsAccessKey
-                        | EntityType::EmailAddress
-                        | EntityType::CreditCard
-                        | EntityType::IbanCode
-                        | EntityType::UsBankNumber => capture.get(1).or_else(|| capture.get(0)),
-                        _ => capture.get(0),
-                    } {
+                for (search_edges, results) in std::iter::once((None, &mut primary))
+                    .chain(relaxed.then_some((Some(&edges), &mut supplemental)))
+                {
+                    for matched in pattern.regex.matches(text, group, true, search_edges) {
                         let start = matched.start();
                         let end = matched.end();
                         let matched_text = matched.as_str();
@@ -824,7 +841,7 @@ impl Recognizer for PatternRecognizer {
             }
         }
 
-        Ok(results)
+        Ok((primary, supplemental))
     }
 
     fn min_score(&self) -> f32 {

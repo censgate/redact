@@ -6,7 +6,9 @@ use crate::anonymizers::{AnonymizerConfig, AnonymizerRegistry};
 use crate::recognizers::{
     generic::GenericSecretRecognizer, pattern::PatternRecognizer, RecognizerRegistry,
 };
-use crate::types::{AnalysisMetadata, AnalysisResult, AnonymizedResult, EntityType};
+use crate::types::{
+    AnalysisMetadata, AnalysisResult, AnonymizedResult, EntityType, RecognizerResult,
+};
 use anyhow::Result;
 use std::sync::Arc;
 use std::time::Instant;
@@ -103,10 +105,27 @@ impl AnalyzerEngine {
 
     /// Analyze text and detect PII entities
     pub fn analyze(&self, text: &str, language: Option<&str>) -> Result<AnalysisResult> {
+        self.analyze_with_replacement_guard(text, language, &|_, _| true)
+    }
+
+    /// Analyze text with a policy guard for supplemental replacements.
+    /// The guard receives the original result and its proposed replacement.
+    /// Return false to retain the original result.
+    ///
+    /// # Errors
+    /// Returns an error if a recognizer cannot analyze the text.
+    pub fn analyze_with_replacement_guard(
+        &self,
+        text: &str,
+        language: Option<&str>,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+    ) -> Result<AnalysisResult> {
         let start = Timer::new();
         let lang = language.unwrap_or(&self.default_language);
 
-        let detected_entities = self.recognizer_registry.analyze(text, lang)?;
+        let detected_entities =
+            self.recognizer_registry
+                .analyze_with_replacement_guard(text, lang, can_replace)?;
 
         let processing_time_ms = start.elapsed_ms();
 

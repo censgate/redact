@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use redact_core::EntityType;
+use redact_core::{EntityType, RecognizerResult};
 use serde::{Deserialize, Serialize};
 
 /// What the gateway does with a detected entity.
@@ -280,6 +280,24 @@ impl Profile {
                     self.default_action
                 }
             }
+        }
+    }
+
+    pub(crate) fn preserves_redaction(
+        &self,
+        original: &RecognizerResult,
+        candidate: &RecognizerResult,
+    ) -> bool {
+        let before = self.decide(&original.entity_type, original.score);
+        let after = self.decide(&candidate.entity_type, candidate.score);
+        match (before, after) {
+            (EntityAction::Allow, _) | (_, EntityAction::Block) => true,
+            (EntityAction::Block, _) | (_, EntityAction::Allow) => false,
+            (EntityAction::Mask, EntityAction::Mask) => true,
+            (_, EntityAction::Mask) => {
+                !self.mask.preserve_format && self.mask.start_chars == 0 && self.mask.end_chars == 0
+            }
+            _ => true,
         }
     }
 
