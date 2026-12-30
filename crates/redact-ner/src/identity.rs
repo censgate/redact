@@ -16,7 +16,7 @@ use redact_core::{EntityType, Recognizer, RecognizerResult};
 use tracing::{info, warn};
 
 use crate::contextual_identity::detect_contextual_identities;
-use crate::recognizer::NerRecognizer;
+use crate::recognizer::{extend_person_span, NerFindings, NerRecognizer};
 
 /// How ONNX NER is loaded for [`IdentityRecognizer`].
 #[derive(Debug, Clone, Default)]
@@ -141,15 +141,15 @@ impl Recognizer for IdentityRecognizer {
         ]
     }
 
-    fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>> {
+    fn analyze(&self, text: &str, _language: &str) -> Result<Vec<RecognizerResult>> {
         let contextual = {
             let _span = redact_core::operations_enabled()
                 .then(|| tracing::info_span!("redact.gateway.detect.contextual").entered());
             detect_contextual_identities(text)
         };
         let ner = match &self.ner {
-            Some(ner) if ner.is_available() => ner.analyze(text, language)?,
-            _ => Vec::new(),
+            Some(ner) => ner.analyze_with_extensions(text)?,
+            None => NerFindings::default(),
         };
         Ok(merge_identity(text, contextual, ner))
     }
@@ -162,25 +162,21 @@ impl Recognizer for IdentityRecognizer {
     }
 }
 
-/// Context detections win on overlap. NER-only spans (ORG, uncovered names)
-/// are kept. DATE_TIME from NER is dropped here — pattern packs own dates.
+/// Context detections win on overlap but can use a model's longer PERSON span.
+/// NER-only spans are kept. Pattern packs own dates.
 fn merge_identity(
     text: &str,
     contextual: Vec<RecognizerResult>,
-    ner: Vec<RecognizerResult>,
+    ner: NerFindings,
 ) -> Vec<RecognizerResult> {
     let sealed = crate::contextual_identity::vault_token_spans(text);
     let mut out = contextual;
-    for candidate in ner {
+    let contextual_count = out.len();
+    let mut person_extensions = Vec::new();
+    for candidate in ner.primary {
         match candidate.entity_type {
             EntityType::Person | EntityType::Location | EntityType::Organization => {}
             _ => continue,
-        }
-        if out
-            .iter()
-            .any(|existing| existing.overlaps_with(&candidate))
-        {
-            continue;
         }
         if sealed
             .iter()
@@ -188,9 +184,32 @@ fn merge_identity(
         {
             continue;
         }
-        out.push(candidate);
+        let mut overlaps = out
+            .iter()
+            .enumerate()
+            .filter(|(_, existing)| existing.overlaps_with(&candidate));
+        match overlaps.next() {
+            None => out.push(candidate),
+            Some((index, existing))
+                if index < contextual_count
+                    && existing.entity_type == EntityType::Person
+                    && candidate.entity_type == EntityType::Person
+                    && overlaps.next().is_none() =>
+            {
+                person_extensions.push(candidate);
+            }
+            _ => {}
+        }
     }
-    stabilize_identity_spans(text, out)
+    let mut out = stabilize_identity_spans(text, out);
+    for mut candidate in person_extensions.into_iter().chain(ner.person_extensions) {
+        if let Some(end) = person_span_end_without_possessive(text, candidate.start, candidate.end)
+        {
+            candidate.end = end;
+        }
+        extend_person_span(&mut out, &candidate, &sealed);
+    }
+    out
 }
 
 /// Merge split same-type PERSON spans and drop possessive `'s` from the
@@ -256,6 +275,21 @@ fn is_possessive_only(surface: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn merge_with_model(
+        text: &str,
+        contextual: Vec<RecognizerResult>,
+        primary: Vec<RecognizerResult>,
+    ) -> Vec<RecognizerResult> {
+        merge_identity(
+            text,
+            contextual,
+            NerFindings {
+                primary,
+                ..Default::default()
+            },
+        )
+    }
+
     #[test]
     fn required_without_path_fails() {
         let err = IdentityRecognizer::from_options(IdentityNerOptions {
@@ -298,7 +332,7 @@ mod tests {
             0.99,
             "ner",
         )];
-        let merged = merge_identity("we live in jordan", contextual, ner);
+        let merged = merge_with_model("we live in jordan", contextual, ner);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].entity_type, EntityType::Location);
         assert_eq!(merged[0].recognizer_name, "ctx");
@@ -320,6 +354,69 @@ mod tests {
             .iter()
             .map(|s| text[s.start..s.end].to_string())
             .collect()
+    }
+
+    #[test]
+    fn cue_and_model_cover_complete_synthetic_names() {
+        let mut covered = 0;
+        for first_initial in 'A'..='T' {
+            for last_initial in 'A'..='P' {
+                let first = format!("{first_initial}elvori");
+                let name = format!("{first} {last_initial}unaveth");
+                let text = format!("My name is {name}.");
+                let (start, end) = find_span(&text, &name);
+                let contextual = detect_contextual_identities(&text);
+                assert_eq!(surfaces(&text, &contextual), [first]);
+                let merged = merge_with_model(&text, contextual, vec![person(start, end, "ner")]);
+                if surfaces(&text, &merged) == [name]
+                    && merged[0].recognizer_name == "ContextualIdentity"
+                {
+                    covered += 1;
+                }
+            }
+        }
+        assert_eq!(covered, 320, "complete synthetic names covered");
+    }
+
+    #[test]
+    fn cue_extensions_keep_vault_tokens_and_existing_model_spans_separate() {
+        let text = "My name is Aelvori [PERSON_1] Velun.";
+        let (start, end) = find_span(text, "Aelvori [PERSON_1] Velun");
+        let merged = merge_with_model(
+            text,
+            detect_contextual_identities(text),
+            vec![person(start, end, "ner")],
+        );
+        assert_eq!(surfaces(text, &merged), ["Aelvori"]);
+
+        let text = "My name is Aelvori Velun, Maravet.";
+        let (start, end) = find_span(text, "Aelvori Velun, Mar");
+        let (other_start, other_end) = find_span(text, "Maravet");
+        let merged = merge_with_model(
+            text,
+            detect_contextual_identities(text),
+            vec![
+                person(start, end, "ner"),
+                person(other_start, other_end, "ner"),
+            ],
+        );
+        assert_eq!(surfaces(text, &merged), ["Aelvori", "Maravet"]);
+    }
+
+    #[test]
+    fn conflicting_hyphen_extension_does_not_erase_the_original_person() {
+        let text = "Velun-Maravet";
+        let location = RecognizerResult::new(EntityType::Location, 6, 13, 0.94, "ctx");
+        let got = merge_identity(
+            text,
+            vec![location],
+            NerFindings {
+                primary: vec![person(0, 5, "ner")],
+                person_extensions: vec![person(0, text.len(), "ner")],
+            },
+        );
+        assert_eq!(surfaces(text, &got), ["Velun", "Maravet"]);
+        assert_eq!(got[1].entity_type, EntityType::Location);
     }
 
     #[test]
@@ -346,7 +443,7 @@ mod tests {
             person(sorrel.0 + 3, sorrel.1, "ner"),
             person(reed_again.0, reed_again.1, "ner"),
         ];
-        let merged = merge_identity(LAB_ROSTER, Vec::new(), ner);
+        let merged = merge_with_model(LAB_ROSTER, Vec::new(), ner);
         let got = surfaces(LAB_ROSTER, &merged);
         assert_eq!(
             got,
@@ -369,7 +466,7 @@ mod tests {
     fn possessive_only_ner_span_is_dropped() {
         let text = "Nimbus's badge";
         let ner = vec![person(0, 6, "ner"), person(6, 8, "ner")];
-        let merged = merge_identity(text, Vec::new(), ner);
+        let merged = merge_with_model(text, Vec::new(), ner);
         assert_eq!(surfaces(text, &merged), vec!["Nimbus".to_string()]);
     }
 }
