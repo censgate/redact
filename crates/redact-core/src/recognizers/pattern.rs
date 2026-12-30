@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
-use super::word_edges::{has_relaxed_word_edge, WordEdgeRegex};
+use super::word_edges::{RelaxedWordEdges, WordEdgeRegex};
 use super::{validation::validate_entity, Recognizer, RecognizerResult};
 use crate::types::EntityType;
 use anyhow::Result;
@@ -767,7 +767,7 @@ impl Recognizer for PatternRecognizer {
             .then(|| tracing::info_span!("redact.gateway.detect.patterns").entered());
         let mut primary = Vec::new();
         let mut supplemental = Vec::new();
-        let relaxed_edges = has_relaxed_word_edge(text);
+        let edges = RelaxedWordEdges::new(text);
 
         for (entity_type, patterns) in &self.patterns {
             // Prefer group 1 only for patterns that capture a value-only
@@ -783,11 +783,13 @@ impl Recognizer for PatternRecognizer {
                 | EntityType::UsBankNumber => 1,
                 _ => 0,
             };
+            let relaxed = !edges.is_empty()
+                && !matches!(entity_type, EntityType::UsZipCode | EntityType::DomainName);
             for pattern in patterns {
-                for (relaxed, results) in std::iter::once((false, &mut primary))
-                    .chain(relaxed_edges.then_some((true, &mut supplemental)))
+                for (search_edges, results) in std::iter::once((None, &mut primary))
+                    .chain(relaxed.then_some((Some(&edges), &mut supplemental)))
                 {
-                    for matched in pattern.regex.matches(text, group, true, relaxed) {
+                    for matched in pattern.regex.matches(text, group, true, search_edges) {
                         let start = matched.start();
                         let end = matched.end();
                         let matched_text = matched.as_str();

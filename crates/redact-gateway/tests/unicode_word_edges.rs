@@ -6,7 +6,19 @@ use std::sync::Arc;
 use redact_core::{AnalyzerEngine, EntityType, Recognizer, RecognizerRegistry, RecognizerResult};
 use redact_gateway::packs::load_packs;
 
-const SCRIPTS: &[&str] = &["联系", "電話", "は", "ナンバー", "전화", "เบอร์", "\u{200d}"];
+const SCRIPTS: &[&str] = &[
+    "联系",
+    "電話",
+    "は",
+    "ナンバー",
+    "전화",
+    "เบอร์",
+    "ລາວ",
+    "ខ្មែរ",
+    "မြန်မာ",
+    "ㄅㄆ",
+    "\u{200d}",
+];
 const PHONE: &str = "202-555-0124";
 const SSN: &str = "123-45-6789";
 
@@ -76,25 +88,59 @@ fn core_and_shipped_packs_detect_attached_values() {
             );
         }
     }
-    for (text, entity, value) in [
-        ("電話は202-555-0124です。", EntityType::PhoneNumber, PHONE),
-        ("SSNは123-45-6789です。", EntityType::UsSsn, SSN),
+    let (_, combined) = registries(&[shipped.join("compliance"), shipped.join("pii")]);
+    for (prefix, entity, value) in [
+        ("電話は", EntityType::PhoneNumber, PHONE),
+        ("SSNは", EntityType::UsSsn, SSN),
     ] {
-        let (_, combined) = registries(&[shipped.join("compliance"), shipped.join("pii")]);
-        let hits = combined
-            .analyze_with_entities(text, "ja", &[entity])
-            .unwrap();
-        assert!(covers_value(&hits, text.find(value).unwrap(), value));
+        for (left, right) in [(prefix, "です。"), (prefix, "。"), ("：", "です。")] {
+            let text = format!("{left}{value}{right}");
+            let hits = combined
+                .analyze_with_entities(&text, "ja", std::slice::from_ref(&entity))
+                .unwrap();
+            assert!(covers_value(&hits, left.len(), value));
+            assert!(covers_value(
+                &combined.analyze(&text, "ja").unwrap(),
+                left.len(),
+                value
+            ));
+        }
+    }
+}
+
+#[test]
+fn source_rules_keep_spaced_hits_but_skip_low_signal_supplements() {
+    let shipped = packs_dir();
+    let (_, combined) = registries(&[shipped]);
+    for (entity, value) in [
+        (EntityType::UsZipCode, "12345"),
+        (EntityType::DomainName, "example.invalid"),
+        (EntityType::from("PROCEDURE_CODES".to_owned()), "12345"),
+    ] {
+        let entities = &[entity];
+        assert!(combined
+            .analyze_with_entities(&format!("前{value}後"), "en", entities)
+            .unwrap()
+            .is_empty());
         assert!(covers_value(
-            &combined.analyze(text, "ja").unwrap(),
-            text.find(value).unwrap(),
+            &combined
+                .analyze_with_entities(&format!(" {value} "), "en", entities)
+                .unwrap(),
+            1,
+            value
+        ));
+    }
+    for value in ["123456789", "1234567890"] {
+        assert!(covers_value(
+            &combined.analyze(&format!("前{value}後"), "en").unwrap(),
+            "前".len(),
             value
         ));
     }
 }
 
 #[test]
-fn original_spans_are_unchanged_on_awkward_text() {
+fn original_spans_stay_covered_on_awkward_text() {
     let shipped = packs_dir();
     for (mode, paths) in [
         ("core", vec![]),
@@ -110,20 +156,29 @@ fn original_spans_are_unchanged_on_awkward_text() {
         let (original, current) = registries(&paths);
         let compare = |texts: &[String], label: &str| {
             let mut prior = 0;
+            let mut expanded = 0;
             let mut new = 0;
             for (index, text) in texts.iter().enumerate() {
                 let before = original.analyze(text, "en").unwrap();
                 let after = current.analyze(text, "en").unwrap();
-                assert!(
-                    before.iter().all(|hit| after.contains(hit)),
-                    "{mode}: lost or changed a result in {label} case {index}"
-                );
+                for hit in &before {
+                    if !after.contains(hit) {
+                        assert!(
+                            after.iter().any(|candidate| candidate.start <= hit.start
+                                && candidate.end >= hit.end
+                                && (candidate.start < hit.start || candidate.end > hit.end)),
+                            "{mode}: lost or changed a result in {label} case {index}"
+                        );
+                        expanded += 1;
+                    }
+                }
                 prior += before.len();
-                new += after.len() - before.len();
+                new += after.iter().filter(|hit| !before.contains(hit)).count();
             }
             eprintln!(
-                "{mode} / {label}: {} texts, {prior} unchanged, {new} added",
-                texts.len()
+                "{mode} / {label}: {} texts, {} unchanged, {expanded} expanded, {new} new hits",
+                texts.len(),
+                prior - expanded
             );
             new
         };
@@ -154,7 +209,7 @@ fn original_spans_are_unchanged_on_awkward_text() {
         }
         assert!(compare(&generated, "generated mixed edges") > 0);
 
-        let negatives: Vec<_> = SCRIPTS
+        let negatives: Vec<_> = SCRIPTS[..7]
             .iter()
             .flat_map(|script| {
                 [

@@ -61,6 +61,8 @@ lints = [
 [workspace.dependencies]
 # Core dependencies
 regex = "1.12"
+regex-automata = { version = "0.4", default-features = false, features = ["meta", "syntax"] }
+regex-syntax = "0.8"
 lazy_static = "1.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

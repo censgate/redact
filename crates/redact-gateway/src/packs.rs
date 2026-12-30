@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
-use redact_core::recognizers::word_edges::{has_relaxed_word_edge, WordEdgeRegex};
+use redact_core::recognizers::word_edges::{RelaxedWordEdges, WordEdgeRegex};
 use redact_core::types::{EntityType, RecognizerResult};
 use redact_core::{ceil_char_boundary, floor_char_boundary, Recognizer};
 
@@ -613,7 +613,7 @@ impl Recognizer for PackRecognizer {
     ) -> anyhow::Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
         let mut primary = Vec::new();
         let mut supplemental = Vec::new();
-        let relaxed_edges = has_relaxed_word_edge(text);
+        let edges = RelaxedWordEdges::new(text);
         for pattern in &self.patterns {
             if !pattern.entropy_generic && pattern.confidence < self.min_score {
                 continue;
@@ -623,10 +623,15 @@ impl Recognizer for PackRecognizer {
             } else {
                 pattern.value_group.unwrap_or(0)
             };
-            for (relaxed, results) in std::iter::once((false, &mut primary))
-                .chain(relaxed_edges.then_some((true, &mut supplemental)))
+            let relaxed = !edges.is_empty()
+                && !matches!(
+                    pattern.entity_type.as_str(),
+                    "US_ZIP_CODE" | "DOMAIN_NAME" | "PROCEDURE_CODES"
+                );
+            for (search_edges, results) in std::iter::once((None, &mut primary))
+                .chain(relaxed.then_some((Some(&edges), &mut supplemental)))
             {
-                for matched in pattern.regex.matches(text, group, false, relaxed) {
+                for matched in pattern.regex.matches(text, group, false, search_edges) {
                     let score = if pattern.entropy_generic {
                         let lhs = lhs_from_prefix(&text[..matched.start()]);
                         let surrounding_start =

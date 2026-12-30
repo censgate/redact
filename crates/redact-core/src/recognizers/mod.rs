@@ -33,6 +33,9 @@ pub trait Recognizer: Send + Sync + Debug {
 
     /// Return primary and supplementary results separately. The registry
     /// resolves the primary results before considering supplementary matches.
+    ///
+    /// # Errors
+    /// Returns an error if the recognizer cannot analyze the text.
     fn analyze_with_supplemental(
         &self,
         text: &str,

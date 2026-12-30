@@ -137,12 +137,18 @@ impl RecognizerRegistry {
         let mut resolved = self.resolve_overlaps(all_results);
         if !supplemental.is_empty() {
             supplemental.retain(|candidate| {
-                !resolved
-                    .iter()
-                    .any(|primary| primary.overlaps_with(candidate))
+                !resolved.iter().any(|primary| {
+                    primary.overlaps_with(candidate) && !strictly_contains(candidate, primary)
+                })
             });
             supplemental.sort();
-            resolved.extend(self.resolve_overlaps(supplemental));
+            let supplemental = self.resolve_overlaps(supplemental);
+            resolved.retain(|primary| {
+                !supplemental
+                    .iter()
+                    .any(|candidate| strictly_contains(candidate, primary))
+            });
+            resolved.extend(supplemental);
             resolved.sort();
         }
         resolved
@@ -258,6 +264,12 @@ impl RecognizerRegistry {
     }
 }
 
+fn strictly_contains(outer: &RecognizerResult, inner: &RecognizerResult) -> bool {
+    outer.start <= inner.start
+        && outer.end >= inner.end
+        && (outer.start < inner.start || outer.end > inner.end)
+}
+
 impl Default for RecognizerRegistry {
     fn default() -> Self {
         Self::new()
@@ -334,6 +346,33 @@ mod tests {
         // Both have same specificity (Person = 85), so higher confidence wins
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].score, 0.9);
+    }
+
+    #[test]
+    fn supplemental_winners_only_replace_contained_primary_spans() {
+        let registry = RecognizerRegistry::new();
+        let hit = |start, end, score| {
+            RecognizerResult::new(EntityType::PhoneNumber, start, end, score, "test")
+        };
+        let prior = hit(5, 10, 0.7);
+        let second = hit(14, 16, 0.7);
+        let full = hit(2, 11, 0.8);
+        let other = hit(19, 26, 0.9);
+        let result = registry.resolve_with_supplemental(
+            vec![prior.clone(), second.clone()],
+            vec![
+                hit(5, 10, 1.0),
+                hit(8, 17, 1.0),
+                full.clone(),
+                hit(12, 22, 0.5),
+                other.clone(),
+            ],
+        );
+        assert_eq!(result, [full, second, other]);
+        assert_eq!(
+            registry.resolve_with_supplemental(vec![prior.clone()], vec![hit(5, 10, 1.0)]),
+            [prior]
+        );
     }
 
     #[test]
