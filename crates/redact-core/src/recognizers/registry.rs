@@ -75,6 +75,7 @@ impl RecognizerRegistry {
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
+        let mut fallback = Vec::new();
 
         for recognizer in &self.recognizers {
             // Skip recognizers that don't support the language
@@ -87,16 +88,20 @@ impl RecognizerRegistry {
                 .with_context(|| {
                     format!("Failed to analyze with recognizer: {}", recognizer.name())
                 })?;
+            if preserve_coverage {
+                fallback.extend(recognizer.analyze_uncovered(text, &results));
+            }
             all_results.extend(results);
             supplemental.extend(extra);
         }
 
-        Ok(Self::resolve_with_supplemental(
+        let resolved = Self::resolve_with_supplemental(
             all_results,
             supplemental,
             can_replace,
             preserve_coverage,
-        ))
+        );
+        Ok(Self::fill_fallback_gaps(resolved, fallback))
     }
 
     /// Analyze text using only specific entity types
@@ -108,6 +113,7 @@ impl RecognizerRegistry {
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
+        let mut fallback = Vec::new();
 
         // Get unique recognizers that support the requested entities
         let mut used_recognizers = std::collections::HashSet::new();
@@ -130,6 +136,12 @@ impl RecognizerRegistry {
                 .with_context(|| {
                     format!("Failed to analyze with recognizer: {}", recognizer.name())
                 })?;
+            fallback.extend(
+                recognizer
+                    .analyze_uncovered(text, &results)
+                    .into_iter()
+                    .filter(|hit| entity_types.contains(&hit.entity_type)),
+            );
 
             // Filter to only requested entity types
             let filtered: Vec<_> = results
@@ -145,12 +157,20 @@ impl RecognizerRegistry {
             );
         }
 
-        Ok(Self::resolve_with_supplemental(
-            all_results,
-            supplemental,
-            &|_, _| true,
-            true,
-        ))
+        let resolved =
+            Self::resolve_with_supplemental(all_results, supplemental, &|_, _| true, true);
+        Ok(Self::fill_fallback_gaps(resolved, fallback))
+    }
+
+    fn fill_fallback_gaps(
+        resolved: Vec<RecognizerResult>,
+        mut fallback: Vec<RecognizerResult>,
+    ) -> Vec<RecognizerResult> {
+        if fallback.is_empty() {
+            return resolved;
+        }
+        fallback.sort();
+        Self::fill_uncovered(resolved, &[], &fallback)
     }
 
     fn resolve_with_supplemental(
