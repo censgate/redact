@@ -15,10 +15,10 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
 use serde::Deserialize;
 use thiserror::Error;
 
+use redact_core::recognizers::word_edges::{has_relaxed_word_edge, WordEdgeRegex};
 use redact_core::types::{EntityType, RecognizerResult};
 use redact_core::{ceil_char_boundary, floor_char_boundary, Recognizer};
 
@@ -440,9 +440,9 @@ fn compile_pack_patterns(
                 continue;
             }
         };
-        match Regex::new(&pattern.regex) {
+        match WordEdgeRegex::new(&pattern.regex) {
             Ok(regex) => {
-                if entropy_generic && regex.captures_len() < 2 {
+                if entropy_generic && regex.original().captures_len() < 2 {
                     tracing::warn!(
                         pack = %pack_name,
                         pattern_id = %pattern.id,
@@ -456,7 +456,7 @@ fn compile_pack_patterns(
                     continue;
                 }
                 if let Some(group) = pattern.value_group {
-                    if group == 0 || group >= regex.captures_len() {
+                    if group == 0 || group >= regex.original().captures_len() {
                         tracing::warn!(
                             pack = %pack_name,
                             pattern_id = %pattern.id,
@@ -504,7 +504,7 @@ struct CompiledPattern {
     pack_name: String,
     pattern_id: String,
     entity_type: EntityType,
-    regex: Regex,
+    regex: WordEdgeRegex,
     confidence: f32,
     entropy_generic: bool,
     value_group: Option<usize>,
@@ -516,7 +516,7 @@ impl fmt::Debug for CompiledPattern {
             .field("pack_name", &self.pack_name)
             .field("pattern_id", &self.pattern_id)
             .field("entity_type", &self.entity_type)
-            .field("regex", &self.regex.as_str())
+            .field("regex", &self.regex.original().as_str())
             .field("confidence", &self.confidence)
             .field("entropy_generic", &self.entropy_generic)
             .field("value_group", &self.value_group)
@@ -601,30 +601,49 @@ impl Recognizer for PackRecognizer {
     }
 
     fn analyze(&self, text: &str, language: &str) -> anyhow::Result<Vec<RecognizerResult>> {
-        if !self.supports_language(language) {
-            return Ok(Vec::new());
-        }
+        let (mut results, supplemental) = self.analyze_with_supplemental(text, language)?;
+        results.extend(supplemental);
+        Ok(results)
+    }
 
-        let mut results = Vec::new();
+    fn analyze_with_supplemental(
+        &self,
+        text: &str,
+        _language: &str,
+    ) -> anyhow::Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
+        let mut primary = Vec::new();
+        let mut supplemental = Vec::new();
+        let relaxed_edges = has_relaxed_word_edge(text);
         for pattern in &self.patterns {
             if !pattern.entropy_generic && pattern.confidence < self.min_score {
                 continue;
             }
-            if pattern.entropy_generic {
-                for caps in pattern.regex.captures_iter(text) {
-                    let Some(matched) = caps.get(1) else {
-                        continue;
-                    };
-                    let lhs = lhs_from_prefix(&text[..matched.start()]);
-                    let surrounding_start =
-                        floor_char_boundary(text, matched.start().saturating_sub(24));
-                    let surrounding_end =
-                        ceil_char_boundary(text, (matched.end() + 24).min(text.len()));
-                    let surrounding = &text[surrounding_start..surrounding_end];
-                    let Some(score) =
-                        redact_core::evaluate_generic_candidate(matched.as_str(), lhs, surrounding)
-                    else {
-                        continue;
+            let group = if pattern.entropy_generic {
+                1
+            } else {
+                pattern.value_group.unwrap_or(0)
+            };
+            for (relaxed, results) in std::iter::once((false, &mut primary))
+                .chain(relaxed_edges.then_some((true, &mut supplemental)))
+            {
+                for matched in pattern.regex.matches(text, group, false, relaxed) {
+                    let score = if pattern.entropy_generic {
+                        let lhs = lhs_from_prefix(&text[..matched.start()]);
+                        let surrounding_start =
+                            floor_char_boundary(text, matched.start().saturating_sub(24));
+                        let surrounding_end =
+                            ceil_char_boundary(text, (matched.end() + 24).min(text.len()));
+                        let surrounding = &text[surrounding_start..surrounding_end];
+                        let Some(score) = redact_core::evaluate_generic_candidate(
+                            matched.as_str(),
+                            lhs,
+                            surrounding,
+                        ) else {
+                            continue;
+                        };
+                        score
+                    } else {
+                        pattern.confidence
                     };
                     if score < self.min_score {
                         continue;
@@ -644,56 +663,9 @@ impl Recognizer for PackRecognizer {
                         })),
                     );
                 }
-                continue;
-            }
-            if let Some(group) = pattern.value_group {
-                for caps in pattern.regex.captures_iter(text) {
-                    let Some(matched) = caps.get(group) else {
-                        continue;
-                    };
-                    let score = pattern.confidence;
-                    if score < self.min_score {
-                        continue;
-                    }
-                    results.push(
-                        RecognizerResult::new(
-                            pattern.entity_type.clone(),
-                            matched.start(),
-                            matched.end(),
-                            score,
-                            self.name(),
-                        )
-                        .with_text(text)
-                        .with_context(serde_json::json!({
-                            "pack": pattern.pack_name,
-                            "pattern_id": pattern.pattern_id,
-                        })),
-                    );
-                }
-                continue;
-            }
-            for mat in pattern.regex.find_iter(text) {
-                let score = pattern.confidence;
-                if score < self.min_score {
-                    continue;
-                }
-                results.push(
-                    RecognizerResult::new(
-                        pattern.entity_type.clone(),
-                        mat.start(),
-                        mat.end(),
-                        score,
-                        self.name(),
-                    )
-                    .with_text(text)
-                    .with_context(serde_json::json!({
-                        "pack": pattern.pack_name,
-                        "pattern_id": pattern.pattern_id,
-                    })),
-                );
             }
         }
-        Ok(results)
+        Ok((primary, supplemental))
     }
 
     fn min_score(&self) -> f32 {
@@ -993,7 +965,7 @@ patterns:
         .unwrap();
         assert_eq!(pack.patterns.len(), 1);
         assert!(pack.patterns[0].regex.contains(r#"[^\s"']"#));
-        Regex::new(&pack.patterns[0].regex).expect("regex compiles");
+        WordEdgeRegex::new(&pack.patterns[0].regex).expect("regex compiles");
     }
 
     #[test]
@@ -1106,7 +1078,7 @@ patterns:
             pack_name: "providers".into(),
             pattern_id: "no_group".into(),
             entity_type: EntityType::GenericSecret,
-            regex: Regex::new(r"(?i)api_key\s*[:=]\s*[A-Za-z0-9+/=_-]{20,128}").unwrap(),
+            regex: WordEdgeRegex::new(r"(?i)api_key\s*[:=]\s*[A-Za-z0-9+/=_-]{20,128}").unwrap(),
             confidence: 0.7,
             entropy_generic: true,
             value_group: None,

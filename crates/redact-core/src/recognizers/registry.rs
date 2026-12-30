@@ -59,6 +59,7 @@ impl RecognizerRegistry {
     /// Analyze text using all recognizers
     pub fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
+        let mut supplemental = Vec::new();
 
         for recognizer in &self.recognizers {
             // Skip recognizers that don't support the language
@@ -66,18 +67,16 @@ impl RecognizerRegistry {
                 continue;
             }
 
-            let results = recognizer.analyze(text, language).with_context(|| {
-                format!("Failed to analyze with recognizer: {}", recognizer.name())
-            })?;
-
+            let (results, extra) = recognizer
+                .analyze_with_supplemental(text, language)
+                .with_context(|| {
+                    format!("Failed to analyze with recognizer: {}", recognizer.name())
+                })?;
             all_results.extend(results);
+            supplemental.extend(extra);
         }
 
-        // Sort and resolve overlaps
-        all_results.sort();
-        let resolved = self.resolve_overlaps(all_results);
-
-        Ok(resolved)
+        Ok(self.resolve_with_supplemental(all_results, supplemental))
     }
 
     /// Analyze text using only specific entity types
@@ -88,6 +87,7 @@ impl RecognizerRegistry {
         entity_types: &[EntityType],
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
+        let mut supplemental = Vec::new();
 
         // Get unique recognizers that support the requested entities
         let mut used_recognizers = std::collections::HashSet::new();
@@ -105,9 +105,11 @@ impl RecognizerRegistry {
                 continue;
             }
 
-            let results = recognizer.analyze(text, language).with_context(|| {
-                format!("Failed to analyze with recognizer: {}", recognizer.name())
-            })?;
+            let (results, extra) = recognizer
+                .analyze_with_supplemental(text, language)
+                .with_context(|| {
+                    format!("Failed to analyze with recognizer: {}", recognizer.name())
+                })?;
 
             // Filter to only requested entity types
             let filtered: Vec<_> = results
@@ -116,12 +118,34 @@ impl RecognizerRegistry {
                 .collect();
 
             all_results.extend(filtered);
+            supplemental.extend(
+                extra
+                    .into_iter()
+                    .filter(|r| entity_types.contains(&r.entity_type)),
+            );
         }
 
-        all_results.sort();
-        let resolved = self.resolve_overlaps(all_results);
+        Ok(self.resolve_with_supplemental(all_results, supplemental))
+    }
 
-        Ok(resolved)
+    fn resolve_with_supplemental(
+        &self,
+        mut all_results: Vec<RecognizerResult>,
+        mut supplemental: Vec<RecognizerResult>,
+    ) -> Vec<RecognizerResult> {
+        all_results.sort();
+        let mut resolved = self.resolve_overlaps(all_results);
+        if !supplemental.is_empty() {
+            supplemental.retain(|candidate| {
+                !resolved
+                    .iter()
+                    .any(|primary| primary.overlaps_with(candidate))
+            });
+            supplemental.sort();
+            resolved.extend(self.resolve_overlaps(supplemental));
+            resolved.sort();
+        }
+        resolved
     }
 
     /// Resolve overlapping detections using a multi-factor scoring approach.
