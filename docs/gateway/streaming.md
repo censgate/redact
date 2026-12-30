@@ -27,7 +27,7 @@ redaction:
 | Mode | Guarantee |
 |------|-----------|
 | Buffered | Detection sees the complete assistant text for the stream. No entity can hide in a token split. Time to first token equals upstream completion time for the full stream. |
-| Incremental | Detection is reliable for any entity **shorter than the hold-back window**. The gateway never emits inside a detected entity: the cut point moves back to the entity start when a match straddles the boundary. Entities longer than the hold-back can still straddle the window — that is why buffered remains the default. |
+| Incremental | The gateway moves the cut back to the start of a ranked detection that straddles it. Entities or their detection context may cross the available window — that is why buffered remains the default. |
 
 Choose buffered when completeness matters more than latency. Choose incremental when interactive latency matters and entity lengths fit under the hold-back.
 
@@ -39,9 +39,15 @@ Algorithm (per flush):
 
 1. If buffered text length ≤ hold-back, emit nothing yet.
 2. Else propose a cut at `len - holdback`.
-3. If any detected entity straddles the cut, move the cut to that entity's start (repeat).
+3. If a ranked detection straddles the cut, move the cut to that detection's start.
 4. Align to a UTF-8 character boundary.
 5. Redact and emit the prefix; retain the suffix.
+
+### Overlap coverage
+
+Redaction keeps the existing ranked winner of each overlap group unchanged and recovers uncovered bytes from the other findings. Both buffered and incremental rewrites use this coverage. Incremental cut points still use the ranked winners so the added findings don't change how the input is split and inadvertently remove earlier protection.
+
+If a policy blocks an incremental segment, the gateway emits `[REDACTION_BLOCKED]` instead of that segment. This does not retract segments already emitted; use buffered mode when the entire response must be refused.
 
 A token placeholder that would be split by the cut is also carried forward, because half a placeholder can never be restored. That carry-forward is bounded by the hold-back size, so a stray `[` in ordinary prose cannot stall the stream.
 

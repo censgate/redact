@@ -5,7 +5,7 @@
 use super::{Recognizer, RecognizerResult};
 use crate::types::EntityType;
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Registry for managing multiple recognizers
@@ -58,7 +58,7 @@ impl RecognizerRegistry {
 
     /// Analyze text using all recognizers
     pub fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>> {
-        self.analyze_with_replacement_guard(text, language, &|_, _| true)
+        self.analyze_with_replacement_guard(text, language, &|_, _| true, true)
     }
 
     /// Analyze text, allowing the caller to veto a supplemental result's
@@ -71,6 +71,7 @@ impl RecognizerRegistry {
         text: &str,
         language: &str,
         can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+        preserve_coverage: bool,
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
@@ -90,7 +91,12 @@ impl RecognizerRegistry {
             supplemental.extend(extra);
         }
 
-        Ok(self.resolve_with_supplemental(all_results, supplemental, can_replace))
+        Ok(Self::resolve_with_supplemental(
+            all_results,
+            supplemental,
+            can_replace,
+            preserve_coverage,
+        ))
     }
 
     /// Analyze text using only specific entity types
@@ -139,17 +145,22 @@ impl RecognizerRegistry {
             );
         }
 
-        Ok(self.resolve_with_supplemental(all_results, supplemental, &|_, _| true))
+        Ok(Self::resolve_with_supplemental(
+            all_results,
+            supplemental,
+            &|_, _| true,
+            true,
+        ))
     }
 
     fn resolve_with_supplemental(
-        &self,
         mut all_results: Vec<RecognizerResult>,
         mut supplemental: Vec<RecognizerResult>,
         can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+        preserve_coverage: bool,
     ) -> Vec<RecognizerResult> {
         all_results.sort();
-        let mut resolved = self.resolve_overlaps(all_results);
+        let mut resolved = Self::select_overlap_winners(&all_results);
         if !supplemental.is_empty() {
             supplemental.retain(|candidate| {
                 !resolved.iter().any(|primary| {
@@ -161,16 +172,69 @@ impl RecognizerRegistry {
                 })
             });
             supplemental.sort();
-            let supplemental = self.resolve_overlaps(supplemental);
+            let winners = Self::select_overlap_winners(&supplemental);
             resolved.retain(|primary| {
-                !supplemental
+                !winners
                     .iter()
                     .any(|candidate| strictly_contains(candidate, primary))
             });
-            resolved.extend(supplemental);
+            resolved.extend(winners);
             resolved.sort();
         }
-        resolved
+        if !preserve_coverage || resolved.len() == all_results.len() + supplemental.len() {
+            return resolved;
+        }
+
+        Self::fill_uncovered(resolved, &all_results, &supplemental)
+    }
+
+    /// Preserve every winner unchanged, then prefer whole findings to fragments.
+    fn fill_uncovered(
+        winners: Vec<RecognizerResult>,
+        primary: &[RecognizerResult],
+        supplemental: &[RecognizerResult],
+    ) -> Vec<RecognizerResult> {
+        let findings = || primary.iter().chain(supplemental);
+        let mut covered: BTreeMap<_, _> = winners.into_iter().map(|hit| (hit.start, hit)).collect();
+
+        for hit in findings() {
+            if covered
+                .range(..hit.end)
+                .next_back()
+                .is_none_or(|(_, prior)| prior.end <= hit.start)
+            {
+                covered.insert(hit.start, hit.clone());
+            }
+        }
+
+        let mut gaps = Vec::new();
+        for hit in findings() {
+            let mut start = hit.start;
+            if let Some((_, prior)) = covered.range(..start).next_back() {
+                start = start.max(prior.end);
+            }
+            if start >= hit.end {
+                continue;
+            }
+
+            for (_, prior) in covered.range(start..hit.end) {
+                if start < prior.start {
+                    gaps.push((start, prior.start));
+                }
+                start = prior.end;
+            }
+            if start < hit.end {
+                gaps.push((start, hit.end));
+            }
+            for (start, end) in gaps.drain(..) {
+                let mut fragment = hit.clone();
+                fragment.start = start;
+                fragment.end = end;
+                fragment.text = None;
+                covered.insert(start, fragment);
+            }
+        }
+        covered.into_values().collect()
     }
 
     /// Resolve overlapping detections using a multi-factor scoring approach.
@@ -187,52 +251,19 @@ impl RecognizerRegistry {
     /// - Country/domain-specific patterns over generic ones
     /// - Validated patterns (checksums) over unvalidated
     /// - Higher confidence matches
-    fn resolve_overlaps(&self, results: Vec<RecognizerResult>) -> Vec<RecognizerResult> {
-        if results.is_empty() {
-            return results;
-        }
-
+    fn select_overlap_winners(results: &[RecognizerResult]) -> Vec<RecognizerResult> {
         let mut resolved = Vec::new();
-        let mut consumed = vec![false; results.len()];
-
-        for i in 0..results.len() {
-            if consumed[i] {
-                continue;
-            }
-
-            // Collect all overlapping results (including current)
-            let mut group: Vec<usize> = vec![i];
-            for j in (i + 1)..results.len() {
-                if consumed[j] {
-                    continue;
-                }
-                // Check if j overlaps with any result already in the group
-                let overlaps_group = group.iter().any(|&g| results[g].overlaps_with(&results[j]));
-                if overlaps_group {
-                    group.push(j);
-                }
-            }
-
-            // Find the best result in this overlapping group
-            let mut best_idx = i;
-            let mut best = &results[i];
-
-            for &idx in &group[1..] {
-                let candidate = &results[idx];
+        let mut remaining = results.iter().peekable();
+        while let Some(mut best) = remaining.next() {
+            let mut end = best.end;
+            while let Some(candidate) = remaining.next_if(|hit| hit.start < end) {
+                end = end.max(candidate.end);
                 if Self::prefers(best, candidate) {
                     best = candidate;
-                    best_idx = idx;
                 }
             }
-
-            // Mark all in group as consumed
-            for &idx in &group {
-                consumed[idx] = true;
-            }
-
-            resolved.push(results[best_idx].clone());
+            resolved.push(best.clone());
         }
-
         resolved
     }
 
@@ -339,8 +370,6 @@ mod tests {
 
     #[test]
     fn test_overlap_resolution() {
-        let registry = RecognizerRegistry::new();
-
         // Create overlapping results with same entity type
         let mut results = vec![
             RecognizerResult::new(EntityType::Person, 0, 10, 0.8, "test1"),
@@ -348,7 +377,7 @@ mod tests {
         ];
 
         results.sort();
-        let resolved = registry.resolve_overlaps(results);
+        let resolved = RecognizerRegistry::select_overlap_winners(&results);
 
         // Should keep only the higher combined score result
         // Both have same specificity (Person = 85), so higher confidence wins
@@ -357,8 +386,63 @@ mod tests {
     }
 
     #[test]
+    fn overlap_chain_preserves_both_values_and_the_winners_metadata() {
+        let phone = RecognizerResult::new(EntityType::PhoneNumber, 0, 12, 0.9, "test");
+        let bridge = RecognizerResult::new(EntityType::PhoneNumber, 8, 17, 0.6, "test");
+        let ssn = RecognizerResult::new(EntityType::UsSsn, 13, 24, 1.0, "test");
+
+        let resolved = RecognizerRegistry::resolve_with_supplemental(
+            vec![phone.clone(), bridge, ssn.clone()],
+            vec![],
+            &|_, _| true,
+            true,
+        );
+
+        assert_eq!(resolved.first(), Some(&phone));
+        assert_eq!(resolved.last(), Some(&ssn));
+        assert!(resolved.windows(2).all(|pair| pair[0].end == pair[1].start));
+    }
+
+    #[test]
+    fn overlap_resolution_preserves_coverage_and_every_legacy_winner() {
+        let spans = (0..5)
+            .flat_map(|start| {
+                (start + 1..=5).map(move |end| {
+                    let kind = if end % 2 == 0 {
+                        EntityType::PhoneNumber
+                    } else {
+                        EntityType::UkMobileNumber
+                    };
+                    RecognizerResult::new(kind, start, end, 0.9, "test")
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for first in &spans {
+            for second in &spans {
+                for third in &spans {
+                    let mut input = vec![first.clone(), second.clone(), third.clone()];
+                    input.sort();
+                    let winners = RecognizerRegistry::select_overlap_winners(&input);
+                    let output = RecognizerRegistry::resolve_with_supplemental(
+                        input.clone(),
+                        vec![],
+                        &|_, _| true,
+                        true,
+                    );
+                    assert!(winners.iter().all(|winner| output.contains(winner)));
+                    assert!(output.windows(2).all(|pair| pair[0].end <= pair[1].start));
+                    for byte in 0..5 {
+                        let covers = |hit: &RecognizerResult| (hit.start..hit.end).contains(&byte);
+                        assert_eq!(input.iter().any(covers), output.iter().any(covers));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn supplemental_winners_only_replace_contained_primary_spans() {
-        let registry = RecognizerRegistry::new();
         let hit = |start, end, score| {
             RecognizerResult::new(EntityType::PhoneNumber, start, end, score, "test")
         };
@@ -366,7 +450,7 @@ mod tests {
         let second = hit(14, 16, 0.5);
         let full = hit(2, 11, 0.8);
         let other = hit(19, 26, 0.9);
-        let result = registry.resolve_with_supplemental(
+        let result = RecognizerRegistry::resolve_with_supplemental(
             vec![prior.clone(), second.clone()],
             vec![
                 hit(5, 10, 1.0),
@@ -376,19 +460,31 @@ mod tests {
                 other.clone(),
             ],
             &|_, _| true,
+            true,
         );
-        assert_eq!(result, [full.clone(), second, other]);
-        let vetoed = registry.resolve_with_supplemental(
+        assert_eq!(
+            result,
+            [
+                full.clone(),
+                hit(12, 14, 0.5),
+                second,
+                hit(16, 19, 0.5),
+                other
+            ]
+        );
+        let vetoed = RecognizerRegistry::resolve_with_supplemental(
             vec![prior.clone()],
             vec![hit(5, 10, 1.0), hit(2, 11, 0.4), full],
             &|_, _| false,
+            true,
         );
         assert_eq!(vetoed.as_slice(), std::slice::from_ref(&prior));
         assert_eq!(
-            registry.resolve_with_supplemental(
+            RecognizerRegistry::resolve_with_supplemental(
                 vec![prior.clone()],
                 vec![RecognizerResult::new(EntityType::Url, 2, 11, 1.0, "test")],
                 &|_, _| true,
+                true,
             ),
             [prior],
         );
@@ -396,8 +492,6 @@ mod tests {
 
     #[test]
     fn test_overlap_resolution_specificity() {
-        let registry = RecognizerRegistry::new();
-
         // UK mobile (specificity 70) should win over generic phone (specificity 50)
         // even with slightly lower confidence
         let mut results = vec![
@@ -406,7 +500,7 @@ mod tests {
         ];
 
         results.sort();
-        let resolved = registry.resolve_overlaps(results);
+        let resolved = RecognizerRegistry::select_overlap_winners(&results);
 
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].entity_type, EntityType::UkMobileNumber);
@@ -414,8 +508,6 @@ mod tests {
 
     #[test]
     fn test_overlap_resolution_suppression() {
-        let registry = RecognizerRegistry::new();
-
         // Generic phone should be suppressed by UK mobile at same location
         let mut results = vec![
             RecognizerResult::new(EntityType::PhoneNumber, 0, 13, 0.90, "pattern"),
@@ -423,7 +515,7 @@ mod tests {
         ];
 
         results.sort();
-        let resolved = registry.resolve_overlaps(results);
+        let resolved = RecognizerRegistry::select_overlap_winners(&results);
 
         // UK mobile wins due to suppression rule, even with lower confidence
         assert_eq!(resolved.len(), 1);

@@ -609,7 +609,8 @@ impl IncrementalState {
             return;
         }
         let pending = self.holdback.take();
-        let mut ctx = crate::redact::RedactionContext::for_response(&self.engine, &self.profile);
+        let mut ctx =
+            crate::redact::RedactionContext::for_incremental_response(&self.engine, &self.profile);
         match ctx.redact_prefix(&pending, self.holdback.holdback()) {
             Ok((head, tail)) => {
                 // A token placeholder split across two releases could never be
@@ -633,7 +634,8 @@ impl IncrementalState {
         if pending.is_empty() {
             return;
         }
-        let mut ctx = crate::redact::RedactionContext::for_response(&self.engine, &self.profile);
+        let mut ctx =
+            crate::redact::RedactionContext::for_incremental_response(&self.engine, &self.profile);
         match ctx.redact(&pending) {
             Ok(text) => {
                 self.record(ctx.finish());
