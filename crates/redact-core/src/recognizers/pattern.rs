@@ -999,6 +999,19 @@ mod tests {
     }
 
     #[test]
+    fn non_ascii_iban_check_digit_is_rejected_without_panicking() {
+        let engine = crate::AnalyzerEngine::new();
+        let result = engine
+            .analyze_with_entities(
+                "Reference: ZZ1\u{0661}012345678901",
+                &[EntityType::IbanCode],
+                None,
+            )
+            .unwrap();
+        assert!(result.detected_entities.is_empty());
+    }
+
+    #[test]
     fn test_spaced_iban_full_span() {
         let recognizer = PatternRecognizer::new();
         let text = "IBAN DE89 3704 0044 0532 0130 00";
