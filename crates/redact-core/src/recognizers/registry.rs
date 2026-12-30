@@ -162,7 +162,8 @@ impl RecognizerRegistry {
         all_results.sort();
         let mut resolved = Self::select_overlap_winners(&all_results);
         if !supplemental.is_empty() {
-            supplemental.retain(|candidate| {
+            supplemental.sort();
+            let winners = Self::select_overlap_winners(supplemental.iter().filter(|candidate| {
                 !resolved.iter().any(|primary| {
                     primary.overlaps_with(candidate)
                         && !(strictly_contains(candidate, primary)
@@ -170,9 +171,7 @@ impl RecognizerRegistry {
                             && Self::prefers(primary, candidate)
                             && can_replace(primary, candidate))
                 })
-            });
-            supplemental.sort();
-            let winners = Self::select_overlap_winners(&supplemental);
+            }));
             resolved.retain(|primary| {
                 !winners
                     .iter()
@@ -251,9 +250,11 @@ impl RecognizerRegistry {
     /// - Country/domain-specific patterns over generic ones
     /// - Validated patterns (checksums) over unvalidated
     /// - Higher confidence matches
-    fn select_overlap_winners(results: &[RecognizerResult]) -> Vec<RecognizerResult> {
+    fn select_overlap_winners<'a>(
+        results: impl IntoIterator<Item = &'a RecognizerResult>,
+    ) -> Vec<RecognizerResult> {
         let mut resolved = Vec::new();
-        let mut remaining = results.iter().peekable();
+        let mut remaining = results.into_iter().peekable();
         while let Some(mut best) = remaining.next() {
             let mut end = best.end;
             while let Some(candidate) = remaining.next_if(|hit| hit.start < end) {
@@ -466,27 +467,36 @@ mod tests {
             result,
             [
                 full.clone(),
-                hit(12, 14, 0.5),
+                hit(11, 14, 1.0),
                 second,
-                hit(16, 19, 0.5),
+                hit(16, 17, 1.0),
+                hit(17, 19, 0.5),
                 other
             ]
         );
         let vetoed = RecognizerRegistry::resolve_with_supplemental(
             vec![prior.clone()],
-            vec![hit(5, 10, 1.0), hit(2, 11, 0.4), full],
+            vec![hit(5, 10, 1.0), hit(2, 11, 0.4), full.clone()],
             &|_, _| false,
             true,
         );
-        assert_eq!(vetoed.as_slice(), std::slice::from_ref(&prior));
+        assert_eq!(vetoed, [hit(2, 5, 0.8), prior.clone(), hit(10, 11, 0.8)]);
+        let cut_winners = RecognizerRegistry::resolve_with_supplemental(
+            vec![prior.clone()],
+            vec![hit(5, 10, 1.0), hit(2, 11, 0.4), full],
+            &|_, _| false,
+            false,
+        );
+        assert_eq!(cut_winners.as_slice(), std::slice::from_ref(&prior));
+        let url = |start, end| RecognizerResult::new(EntityType::Url, start, end, 1.0, "test");
         assert_eq!(
             RecognizerRegistry::resolve_with_supplemental(
                 vec![prior.clone()],
-                vec![RecognizerResult::new(EntityType::Url, 2, 11, 1.0, "test")],
+                vec![url(2, 11)],
                 &|_, _| true,
                 true,
             ),
-            [prior],
+            [url(2, 5), prior, url(10, 11)],
         );
     }
 

@@ -549,6 +549,29 @@ mod tests {
     }
 
     #[test]
+    fn unicode_adjacent_numbers_keep_coverage_across_a_pack_overlap() {
+        let engine = engine_with_pii_packs();
+        let profile = PolicySet::default().profile(None).unwrap();
+        let text = "電話は202-555-0124\n123-45-6789です。";
+        let mut buffered = RedactionContext::for_response(&engine, &profile);
+        let mut incremental = RedactionContext::for_incremental_response(&engine, &profile);
+        let (head, tail) = incremental.redact_prefix(text, "です。".len()).unwrap();
+        assert!(!head.is_empty());
+        assert!(!tail.is_empty());
+        for output in [
+            buffered.redact(text).unwrap(),
+            head + &incremental.redact(&tail).unwrap(),
+        ] {
+            assert!(output.starts_with("電話は"));
+            assert!(output.ends_with("です。"));
+            assert!(
+                !output.bytes().any(|byte| byte.is_ascii_digit()),
+                "{output}"
+            );
+        }
+    }
+
+    #[test]
     fn overlapping_number_pairs_are_redacted_in_stream_prefix_and_tail() {
         check_overlapping_number_pairs(|engine, profile, text| {
             let pending = format!("{text} Done.");
