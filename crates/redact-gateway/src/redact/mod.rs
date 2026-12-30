@@ -29,18 +29,12 @@ use token::{TokenError, TokenSession};
 /// `block_in_place` parks the current worker in blocking mode; Tokio may
 /// spawn a replacement worker. It is not the `spawn_blocking` thread pool.
 /// Current-thread tests and non-tokio callers stay in-place.
-fn analyze_off_async_worker(
-    engine: &AnalyzerEngine,
-    profile: &Profile,
-    text: &str,
-) -> Result<redact_core::AnalysisResult, RedactError> {
+fn analyze_off_async_worker<T>(
+    analyze: impl FnOnce() -> anyhow::Result<T>,
+) -> Result<T, RedactError> {
     let run = || {
         // The panic payload can quote request text, so it is never propagated.
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            engine.analyze_with_replacement_guard(text, None, &|original, candidate| {
-                profile.preserves_redaction(original, candidate)
-            })
-        })) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(analyze)) {
             Ok(result) => result.map_err(|e| RedactError::Detection(e.to_string())),
             Err(_) => Err(RedactError::Detection("recognizer panicked".to_string())),
         }
@@ -168,6 +162,7 @@ pub struct RedactionContext<'a> {
     profile: &'a Profile,
     session: Option<&'a mut TokenSession>,
     tokenize_as_replace: bool,
+    replace_blocked_text: bool,
     /// When set, emit detect/policy child spans (standalone `/v1/redact`).
     trace_level: Option<TraceLevel>,
     /// Accumulated result across every field touched by this context.
@@ -186,6 +181,7 @@ impl<'a> RedactionContext<'a> {
             profile,
             session: None,
             tokenize_as_replace: false,
+            replace_blocked_text: false,
             trace_level: None,
             outcome: RedactionOutcome::default(),
         }
@@ -203,8 +199,19 @@ impl<'a> RedactionContext<'a> {
             profile,
             session: None,
             tokenize_as_replace: true,
+            replace_blocked_text: false,
             trace_level: None,
             outcome: RedactionOutcome::default(),
+        }
+    }
+
+    pub(crate) fn for_incremental_response(
+        engine: &'a AnalyzerEngine,
+        profile: &'a Profile,
+    ) -> Self {
+        Self {
+            replace_blocked_text: true,
+            ..Self::for_response(engine, profile)
         }
     }
 
@@ -219,6 +226,7 @@ impl<'a> RedactionContext<'a> {
             profile,
             session: Some(session),
             tokenize_as_replace: false,
+            replace_blocked_text: false,
             trace_level: None,
             outcome: RedactionOutcome::default(),
         }
@@ -251,7 +259,15 @@ impl<'a> RedactionContext<'a> {
         let analysis = {
             let _enter = detect.as_ref().map(|s| s.enter());
             redact_core::with_operation_spans(level.records_operations(), || {
-                analyze_off_async_worker(self.engine, self.profile, text)
+                analyze_off_async_worker(|| {
+                    self.engine.analyze_with_replacement_guard(
+                        text,
+                        None,
+                        &|original, candidate| {
+                            self.profile.preserves_redaction(original, candidate)
+                        },
+                    )
+                })
             })
         };
         let analysis = match analysis {
@@ -312,8 +328,11 @@ impl<'a> RedactionContext<'a> {
             if let Some(span) = &policy {
                 spans::finish_policy_evaluate(span, "block", None);
             }
-            // The caller refuses the request, so the rewritten text is never used.
-            return Ok(text.to_string());
+            return Ok(if self.replace_blocked_text {
+                "[REDACTION_BLOCKED]".to_string()
+            } else {
+                text.to_string()
+            });
         }
 
         let rewrites: Vec<RecognizerResult> = decisions
@@ -358,38 +377,20 @@ impl<'a> RedactionContext<'a> {
     /// Redact the part of `text` that is safe to emit while a stream is still open.
     ///
     /// Returns the redacted prefix plus the tail that must be retained. The cut
-    /// point starts at `text.len() - holdback` and moves back so it never falls
-    /// inside a detected entity. Because an entity that is still arriving is by
-    /// definition at the end of the buffer, this makes detection reliable for
-    /// any entity shorter than `holdback`; longer ones need the buffered mode.
+    /// point starts at `text.len() - holdback` and moves back if it falls inside
+    /// a ranked detection. Use buffered mode when detections or their context
+    /// can cross the incremental boundary.
     pub fn redact_prefix(
         &mut self,
         text: &str,
         holdback: usize,
     ) -> Result<(String, String), RedactError> {
-        if text.len() <= holdback {
-            return Ok((String::new(), text.to_string()));
-        }
-
-        let analysis = analyze_off_async_worker(self.engine, self.profile, text)?;
-
-        let mut cut = text.len() - holdback;
-        // Never split a detected entity: move the cut back to its start.
-        loop {
-            match analysis
-                .detected_entities
-                .iter()
-                .filter(|entity| entity.start < cut && entity.end > cut)
-                .map(|entity| entity.start)
-                .min()
-            {
-                Some(start) if start < cut => cut = start,
-                _ => break,
-            }
-        }
-        while cut > 0 && !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
+        let cut = analyze_off_async_worker(|| {
+            self.engine
+                .stream_prefix_len(text, holdback, &|original, candidate| {
+                    self.profile.preserves_redaction(original, candidate)
+                })
+        })?;
         if cut == 0 {
             return Ok((String::new(), text.to_string()));
         }
@@ -477,6 +478,18 @@ mod tests {
         AnalyzerEngine::new()
     }
 
+    fn engine_with_pii_packs() -> AnalyzerEngine {
+        let mut engine = engine();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patterns");
+        let (pack, report) =
+            crate::packs::load_packs(&[root.join("compliance"), root.join("pii")]).unwrap();
+        assert!(report.errors.is_empty());
+        engine
+            .recognizer_registry_mut()
+            .add_recognizer(Arc::new(pack.unwrap()));
+        engine
+    }
+
     fn profile_with(default_action: EntityAction) -> Profile {
         Profile {
             default_action,
@@ -514,14 +527,7 @@ mod tests {
 
     #[test]
     fn default_policy_keeps_pack_protection_and_redacts_one_sided_values() {
-        let mut engine = engine();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patterns");
-        let (pack, report) =
-            crate::packs::load_packs(&[root.join("compliance"), root.join("pii")]).unwrap();
-        assert!(report.errors.is_empty());
-        engine
-            .recognizer_registry_mut()
-            .add_recognizer(Arc::new(pack.unwrap()));
+        let engine = engine_with_pii_packs();
         let profile = PolicySet::default().profile(None).unwrap();
         for (text, forbidden) in [
             ("電話は202-555-0124。", "202-"),
@@ -530,6 +536,116 @@ mod tests {
         ] {
             let mut ctx = RedactionContext::new(&engine, &profile);
             assert!(!ctx.redact(text).unwrap().contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn overlapping_number_pairs_are_redacted() {
+        check_overlapping_number_pairs(|engine, profile, text| {
+            RedactionContext::for_response(engine, profile)
+                .redact(text)
+                .unwrap()
+        });
+    }
+
+    #[test]
+    fn unicode_adjacent_numbers_keep_coverage_across_a_pack_overlap() {
+        let engine = engine_with_pii_packs();
+        let profile = PolicySet::default().profile(None).unwrap();
+        let text = "電話は202-555-0124\n123-45-6789です。";
+        let mut buffered = RedactionContext::for_response(&engine, &profile);
+        let mut incremental = RedactionContext::for_incremental_response(&engine, &profile);
+        let (head, tail) = incremental.redact_prefix(text, "です。".len()).unwrap();
+        assert!(!head.is_empty());
+        assert!(!tail.is_empty());
+        for output in [
+            buffered.redact(text).unwrap(),
+            head + &incremental.redact(&tail).unwrap(),
+        ] {
+            assert!(output.starts_with("電話は"));
+            assert!(output.ends_with("です。"));
+            assert!(
+                !output.bytes().any(|byte| byte.is_ascii_digit()),
+                "{output}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_number_pairs_are_redacted_in_stream_prefix_and_tail() {
+        check_overlapping_number_pairs(|engine, profile, text| {
+            let pending = format!("{text} Done.");
+            for cut in ["Ref: ".len(), text.len()] {
+                let mut ctx = RedactionContext::for_incremental_response(engine, profile);
+                let (head, tail) = ctx.redact_prefix(&pending, pending.len() - cut).unwrap();
+                let output = head + &ctx.redact(&tail).unwrap();
+                assert!(
+                    !output.bytes().any(|byte| byte.is_ascii_digit()),
+                    "digits left at stream cut {cut}: {output}"
+                );
+            }
+            RedactionContext::for_response(engine, profile)
+                .redact(text)
+                .unwrap()
+        });
+    }
+
+    #[test]
+    fn incremental_overlap_keeps_previous_partial_mask_protection() {
+        let engine = engine_with_pii_packs();
+        let mut profile = (*PolicySet::default().default_profile()).clone();
+        profile.mask.preserve_format = false;
+        profile.mask.end_chars = 4;
+        let text = "Ref: 202-555-0124\n4111 1111 1111 1111.";
+        let mut pending = String::new();
+        let mut output = String::new();
+        for chunk in text.as_bytes().chunks(7) {
+            pending.push_str(std::str::from_utf8(chunk).unwrap());
+            let mut ctx = RedactionContext::for_incremental_response(&engine, &profile);
+            let (head, tail) = ctx.redact_prefix(&pending, 16).unwrap();
+            output.push_str(&head);
+            pending = tail;
+        }
+        let mut ctx = RedactionContext::for_incremental_response(&engine, &profile);
+        output.push_str(&ctx.redact(&pending).unwrap());
+        assert!(!output.contains('1'), "digits exposed: {output}");
+    }
+
+    #[test]
+    fn incremental_overlap_block_never_emits_the_original_text() {
+        let engine = engine_with_pii_packs();
+        let mut profile = (*PolicySet::default().default_profile()).clone();
+        profile.entities.insert(
+            "PHONE_NUMBER".to_string(),
+            EntityRule::new(EntityAction::Block),
+        );
+        let text = "Ref: 202-555-0124 123-45-6789.";
+        let pending = format!("{text} Done.");
+        let mut ctx = RedactionContext::for_incremental_response(&engine, &profile);
+        let (head, tail) = ctx.redact_prefix(&pending, " Done.".len()).unwrap();
+        assert_eq!(head, "[REDACTION_BLOCKED]");
+        assert_eq!(tail, " Done.");
+        assert!(ctx.finish().is_blocked());
+        let mut ctx = RedactionContext::for_incremental_response(&engine, &profile);
+        assert_eq!(ctx.redact(text).unwrap(), "[REDACTION_BLOCKED]");
+    }
+
+    fn check_overlapping_number_pairs(redact: impl Fn(&AnalyzerEngine, &Profile, &str) -> String) {
+        let profile = PolicySet::default().profile(None).unwrap();
+        let values = ["202-555-0124", "123-45-6789", "07700 900123"];
+        for (with_packs, engine) in [(false, engine()), (true, engine_with_pii_packs())] {
+            for (index, left) in values.iter().enumerate() {
+                for right in values.iter().skip(index + 1) {
+                    for (first, second) in [(left, right), (right, left)] {
+                        let text = format!("Ref: {first} {second}.");
+                        let output = redact(&engine, &profile, &text);
+                        assert!(
+                            !output.bytes().any(|byte| byte.is_ascii_digit()),
+                            "digits left (packs={with_packs}): {text} -> {output}"
+                        );
+                    }
+                }
+            }
         }
     }
 

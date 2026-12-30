@@ -123,9 +123,12 @@ impl AnalyzerEngine {
         let start = Timer::new();
         let lang = language.unwrap_or(&self.default_language);
 
-        let detected_entities =
-            self.recognizer_registry
-                .analyze_with_replacement_guard(text, lang, can_replace)?;
+        let detected_entities = self.recognizer_registry.analyze_with_replacement_guard(
+            text,
+            lang,
+            can_replace,
+            true,
+        )?;
 
         let processing_time_ms = start.elapsed_ms();
 
@@ -140,6 +143,38 @@ impl AnalyzerEngine {
                 model_version: self.model_version.clone(),
             },
         })
+    }
+
+    /// Compute an incremental rewrite boundary using the ranked winners only.
+    /// Keeping the same boundaries prevents recovered overlap spans from
+    /// changing the input of a later policy decision. Analyze each returned
+    /// prefix separately to get full coverage for the rewrite.
+    ///
+    /// # Errors
+    /// Returns an error if a recognizer cannot analyze the text.
+    pub fn stream_prefix_len(
+        &self,
+        text: &str,
+        holdback: usize,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+    ) -> Result<usize> {
+        let mut cut = text.len().saturating_sub(holdback);
+        if cut == 0 {
+            return Ok(0);
+        }
+        let winners = self.recognizer_registry.analyze_with_replacement_guard(
+            text,
+            &self.default_language,
+            can_replace,
+            false,
+        )?;
+        if let Some(hit) = winners.iter().find(|hit| hit.start < cut && cut < hit.end) {
+            cut = hit.start;
+        }
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        Ok(cut)
     }
 
     /// Analyze text with specific entity types
