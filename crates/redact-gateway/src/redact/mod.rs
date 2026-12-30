@@ -31,12 +31,16 @@ use token::{TokenError, TokenSession};
 /// Current-thread tests and non-tokio callers stay in-place.
 fn analyze_off_async_worker(
     engine: &AnalyzerEngine,
+    profile: &Profile,
     text: &str,
 ) -> Result<redact_core::AnalysisResult, RedactError> {
     let run = || {
         // The panic payload can quote request text, so it is never propagated.
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.analyze(text, None)))
-        {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.analyze_with_replacement_guard(text, None, &|original, candidate| {
+                profile.preserves_redaction(original, candidate)
+            })
+        })) {
             Ok(result) => result.map_err(|e| RedactError::Detection(e.to_string())),
             Err(_) => Err(RedactError::Detection("recognizer panicked".to_string())),
         }
@@ -247,7 +251,7 @@ impl<'a> RedactionContext<'a> {
         let analysis = {
             let _enter = detect.as_ref().map(|s| s.enter());
             redact_core::with_operation_spans(level.records_operations(), || {
-                analyze_off_async_worker(self.engine, text)
+                analyze_off_async_worker(self.engine, self.profile, text)
             })
         };
         let analysis = match analysis {
@@ -367,7 +371,7 @@ impl<'a> RedactionContext<'a> {
             return Ok((String::new(), text.to_string()));
         }
 
-        let analysis = analyze_off_async_worker(self.engine, text)?;
+        let analysis = analyze_off_async_worker(self.engine, self.profile, text)?;
 
         let mut cut = text.len() - holdback;
         // Never split a detected entity: move the cut back to its start.
@@ -490,6 +494,43 @@ mod tests {
         assert_eq!(out, "Reach me at [EMAIL_ADDRESS]");
         assert_eq!(ctx.outcome.redactions_applied, 1);
         assert_eq!(ctx.outcome.entity_types(), vec!["EMAIL_ADDRESS"]);
+    }
+
+    #[test]
+    fn default_policy_keeps_protection_inside_an_allowed_link() {
+        let engine = engine();
+        let profile = PolicySet::default().profile(None).unwrap();
+        for value in ["123-45-6789", "4111111111111111", "test@example.invalid"] {
+            let mut ctx = RedactionContext::new(&engine, &profile);
+            let text = format!("参照https://example.invalid/p/{value}/x");
+            assert!(!ctx.redact(&text).unwrap().contains(value));
+        }
+        let mut ctx = RedactionContext::new(&engine, &profile);
+        let fake_key = format!("ghp_{}", "aB7".repeat(12));
+        let text = format!("参照https://example.invalid/p/{fake_key}/x");
+        ctx.redact(&text).unwrap();
+        assert!(ctx.outcome.is_blocked());
+    }
+
+    #[test]
+    fn default_policy_keeps_pack_protection_and_redacts_one_sided_values() {
+        let mut engine = engine();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patterns");
+        let (pack, report) =
+            crate::packs::load_packs(&[root.join("compliance"), root.join("pii")]).unwrap();
+        assert!(report.errors.is_empty());
+        engine
+            .recognizer_registry_mut()
+            .add_recognizer(Arc::new(pack.unwrap()));
+        let profile = PolicySet::default().profile(None).unwrap();
+        for (text, forbidden) in [
+            ("電話は202-555-0124。", "202-"),
+            ("SSNは123-45-6789。", "123-"),
+            ("参照01234567-1234-4567-89ab-0123456789ab", "1234-4567"),
+        ] {
+            let mut ctx = RedactionContext::new(&engine, &profile);
+            assert!(!ctx.redact(text).unwrap().contains(forbidden));
+        }
     }
 
     #[test]
