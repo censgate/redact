@@ -211,18 +211,21 @@ fn luhn_check(digits: &[u32]) -> bool {
 pub fn validate_iban(value: &str) -> f32 {
     let cleaned: String = value.chars().filter(|c| c.is_alphanumeric()).collect();
 
-    if cleaned.len() < 15 || cleaned.len() > 34 {
+    if !cleaned.is_ascii() || !(15..=34).contains(&cleaned.len()) {
         return 0.0;
     }
 
-    // Check country code (first 2 chars must be letters)
-    let country_code: String = cleaned.chars().take(2).collect();
-    if !country_code.chars().all(|c| c.is_ascii_alphabetic()) {
+    let Some((country_code, rest)) = cleaned.split_at_checked(2) else {
+        return 0.0;
+    };
+    if !country_code.bytes().all(|byte| byte.is_ascii_alphabetic())
+        || !rest.bytes().take(2).all(|byte| byte.is_ascii_digit())
+    {
         return 0.0;
     }
 
     // Validate length for known countries
-    let expected_length = get_iban_length(&country_code);
+    let expected_length = get_iban_length(country_code);
     if expected_length > 0 && cleaned.len() != expected_length {
         return 0.5; // Partial match - wrong length for country
     }
@@ -260,12 +263,13 @@ fn get_iban_length(country_code: &str) -> usize {
 
 /// Validate IBAN mod-97 checksum
 fn validate_iban_checksum(iban: &str) -> bool {
-    // Move first 4 chars to end
-    let rearranged = format!("{}{}", &iban[4..], &iban[..4]);
+    let Some((prefix, body)) = iban.split_at_checked(4) else {
+        return false;
+    };
 
     // Convert letters to numbers (A=10, B=11, etc.)
     let mut numeric = String::new();
-    for c in rearranged.chars() {
+    for c in body.chars().chain(prefix.chars()) {
         if c.is_ascii_digit() {
             numeric.push(c);
         } else if c.is_ascii_alphabetic() {
