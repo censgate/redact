@@ -75,6 +75,7 @@ impl RecognizerRegistry {
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
+        let mut extensions = Vec::new();
 
         for recognizer in &self.recognizers {
             // Skip recognizers that don't support the language
@@ -88,15 +89,24 @@ impl RecognizerRegistry {
                     format!("Failed to analyze with recognizer: {}", recognizer.name())
                 })?;
             all_results.extend(results);
-            supplemental.extend(extra);
+            if recognizer.supplemental_after_coverage() {
+                extensions.extend(extra);
+            } else {
+                supplemental.extend(extra);
+            }
         }
 
-        Ok(Self::resolve_with_supplemental(
+        let resolved = Self::resolve_with_supplemental(
             all_results,
             supplemental,
             can_replace,
             preserve_coverage,
-        ))
+        );
+        if preserve_coverage {
+            Ok(Self::extend_coverage(resolved, extensions, can_replace))
+        } else {
+            Ok(resolved)
+        }
     }
 
     /// Analyze text using only specific entity types
@@ -108,6 +118,7 @@ impl RecognizerRegistry {
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
+        let mut extensions = Vec::new();
 
         // Get unique recognizers that support the requested entities
         let mut used_recognizers = std::collections::HashSet::new();
@@ -138,19 +149,39 @@ impl RecognizerRegistry {
                 .collect();
 
             all_results.extend(filtered);
-            supplemental.extend(
-                extra
-                    .into_iter()
-                    .filter(|r| entity_types.contains(&r.entity_type)),
-            );
+            let supplements = extra
+                .into_iter()
+                .filter(|r| entity_types.contains(&r.entity_type));
+            if recognizer.supplemental_after_coverage() {
+                extensions.extend(supplements);
+            } else {
+                supplemental.extend(supplements);
+            }
         }
 
-        Ok(Self::resolve_with_supplemental(
-            all_results,
-            supplemental,
-            &|_, _| true,
+        let allow = |_: &RecognizerResult, _: &RecognizerResult| true;
+        let resolved = Self::resolve_with_supplemental(all_results, supplemental, &allow, true);
+        Ok(Self::extend_coverage(resolved, extensions, &allow))
+    }
+
+    fn extend_coverage(
+        resolved: Vec<RecognizerResult>,
+        extensions: Vec<RecognizerResult>,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+    ) -> Vec<RecognizerResult> {
+        if extensions.is_empty() {
+            return resolved;
+        }
+        Self::resolve_with_supplemental(
+            resolved,
+            extensions,
+            &|previous, candidate| {
+                previous.entity_type == candidate.entity_type
+                    && previous.recognizer_name == candidate.recognizer_name
+                    && can_replace(previous, candidate)
+            },
             true,
-        ))
+        )
     }
 
     fn resolve_with_supplemental(
