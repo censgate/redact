@@ -9,6 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.14.1] - 2026-12-31
 
+### Fixed
+
+- **Surnames could stay visible after an introduction.** After a phrase such as
+  "My name is", only the first name was replaced when the phrase match and the
+  NER model disagreed on where the name ended. The longer name is now used. More
+  hyphenated names are kept whole, when the model labels both parts.
+- **Numbers next to Chinese, Japanese, Korean and other scripts written without
+  spaces were missed.** More phone, Social Security, card and similar numbers are
+  now found when they touch such text.
+- **A number next to another number could stay visible.** When two findings
+  overlapped, the part covered only by the weaker one was left as it was. Those
+  parts are now handled too, as the policy says for their type, and more card
+  numbers beside other numbers are found.
+- **Restored text could gain or lose spaces** around a name used more than once.
+  Spaces now stay outside the token. Mappings stored by earlier versions are
+  unchanged and can still restore an extra space.
+- An IBAN-like value with non-ASCII digits made the validator panic. The panic
+  message could quote the value. Such values are now rejected.
+- In incremental streaming, a segment in which the gateway finds a blocked type is
+  sent as `[REDACTION_BLOCKED]`. Segments already sent can't be taken back. Use
+  buffered mode when the whole response must be refused.
+
+### Changed
+
+- More text is redacted than before. Reference numbers that look like a phone,
+  Social Security or card number can now be replaced in more places.
+
+### Known limits
+
+- Name detection depends on the model. Part of a name can still be missed, for
+  example in "Name:" lines or after a hyphen.
+- With a policy that allows one type and removes another, digits shared by both
+  findings can stay visible, such as a card number directly after a short number
+  when phone numbers are allowed.
+- Some 14-digit card layouts are not detected.
+- Full-width digits attached to other text are not covered by the new matching.
+
+Upgrading from 0.14.0 needs no change to settings, HTTP API calls, policies or databases.
+`redact-core` gains public functions for policy-aware overlap handling.
+
 ## [0.14.0] - 2026-12-22
 
 ### Changed
