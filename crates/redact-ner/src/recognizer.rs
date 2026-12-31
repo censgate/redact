@@ -960,7 +960,7 @@ pub(crate) fn extend_person_span(
     }
 }
 
-fn finish_findings(text: &str, mut findings: NerFindings) -> Vec<RecognizerResult> {
+pub(crate) fn finish_findings(text: &str, mut findings: NerFindings) -> Vec<RecognizerResult> {
     if !findings.person_extensions.is_empty() {
         let sealed = crate::contextual_identity::vault_token_spans(text);
         for candidate in &findings.person_extensions {
@@ -968,6 +968,30 @@ fn finish_findings(text: &str, mut findings: NerFindings) -> Vec<RecognizerResul
         }
     }
     findings.primary
+}
+
+pub(crate) fn prepare_extensions(
+    text: &str,
+    mut findings: NerFindings,
+) -> (Vec<RecognizerResult>, Vec<RecognizerResult>) {
+    if findings.person_extensions.is_empty() {
+        return (findings.primary, Vec::new());
+    }
+    let widened = finish_findings(
+        text,
+        NerFindings {
+            primary: findings.primary.clone(),
+            person_extensions: std::mem::take(&mut findings.person_extensions),
+        },
+    );
+    let extensions = widened
+        .into_iter()
+        .zip(&findings.primary)
+        .filter_map(|(new, original)| {
+            ((new.start, new.end) != (original.start, original.end)).then_some(new)
+        })
+        .collect();
+    (findings.primary, extensions)
 }
 
 /// Neighbouring windows report the entities they share twice, and one of them
@@ -1008,6 +1032,19 @@ impl Recognizer for NerRecognizer {
     fn analyze(&self, text: &str, _language: &str) -> Result<Vec<RecognizerResult>> {
         self.analyze_with_extensions(text)
             .map(|findings| finish_findings(text, findings))
+    }
+
+    fn analyze_with_supplemental(
+        &self,
+        text: &str,
+        _language: &str,
+    ) -> Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
+        self.analyze_with_extensions(text)
+            .map(|findings| prepare_extensions(text, findings))
+    }
+
+    fn supplemental_after_coverage(&self) -> bool {
+        true
     }
 
     fn supports_language(&self, language: &str) -> bool {

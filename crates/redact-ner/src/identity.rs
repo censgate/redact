@@ -16,7 +16,7 @@ use redact_core::{EntityType, Recognizer, RecognizerResult};
 use tracing::{info, warn};
 
 use crate::contextual_identity::detect_contextual_identities;
-use crate::recognizer::{extend_person_span, NerFindings, NerRecognizer};
+use crate::recognizer::{finish_findings, prepare_extensions, NerFindings, NerRecognizer};
 
 /// How ONNX NER is loaded for [`IdentityRecognizer`].
 #[derive(Debug, Clone, Default)]
@@ -142,6 +142,33 @@ impl Recognizer for IdentityRecognizer {
     }
 
     fn analyze(&self, text: &str, _language: &str) -> Result<Vec<RecognizerResult>> {
+        self.analyze_identity(text)
+            .map(|findings| finish_findings(text, findings))
+    }
+
+    fn analyze_with_supplemental(
+        &self,
+        text: &str,
+        _language: &str,
+    ) -> Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
+        self.analyze_identity(text)
+            .map(|findings| prepare_extensions(text, findings))
+    }
+
+    fn supplemental_after_coverage(&self) -> bool {
+        true
+    }
+
+    fn supports_language(&self, language: &str) -> bool {
+        matches!(
+            language,
+            "en" | "es" | "fr" | "de" | "it" | "pt" | "nl" | "pl" | "ru" | "zh" | "ja" | "ko"
+        )
+    }
+}
+
+impl IdentityRecognizer {
+    fn analyze_identity(&self, text: &str) -> Result<NerFindings> {
         let contextual = {
             let _span = redact_core::operations_enabled()
                 .then(|| tracing::info_span!("redact.gateway.detect.contextual").entered());
@@ -153,22 +180,11 @@ impl Recognizer for IdentityRecognizer {
         };
         Ok(merge_identity(text, contextual, ner))
     }
-
-    fn supports_language(&self, language: &str) -> bool {
-        matches!(
-            language,
-            "en" | "es" | "fr" | "de" | "it" | "pt" | "nl" | "pl" | "ru" | "zh" | "ja" | "ko"
-        )
-    }
 }
 
 /// Context detections win on overlap but can use a model's longer PERSON span.
 /// NER-only spans are kept. Pattern packs own dates.
-fn merge_identity(
-    text: &str,
-    contextual: Vec<RecognizerResult>,
-    ner: NerFindings,
-) -> Vec<RecognizerResult> {
+fn merge_identity(text: &str, contextual: Vec<RecognizerResult>, ner: NerFindings) -> NerFindings {
     let sealed = crate::contextual_identity::vault_token_spans(text);
     let mut out = contextual;
     let contextual_count = out.len();
@@ -201,15 +217,17 @@ fn merge_identity(
             _ => {}
         }
     }
-    let mut out = stabilize_identity_spans(text, out);
-    for mut candidate in person_extensions.into_iter().chain(ner.person_extensions) {
+    person_extensions.extend(ner.person_extensions);
+    for candidate in &mut person_extensions {
         if let Some(end) = person_span_end_without_possessive(text, candidate.start, candidate.end)
         {
             candidate.end = end;
         }
-        extend_person_span(&mut out, &candidate, &sealed);
     }
-    out
+    NerFindings {
+        primary: stabilize_identity_spans(text, out),
+        person_extensions,
+    }
 }
 
 /// Merge split same-type PERSON spans and drop possessive `'s` from the
@@ -280,13 +298,16 @@ mod tests {
         contextual: Vec<RecognizerResult>,
         primary: Vec<RecognizerResult>,
     ) -> Vec<RecognizerResult> {
-        merge_identity(
+        finish_findings(
             text,
-            contextual,
-            NerFindings {
-                primary,
-                ..Default::default()
-            },
+            merge_identity(
+                text,
+                contextual,
+                NerFindings {
+                    primary,
+                    ..Default::default()
+                },
+            ),
         )
     }
 
@@ -407,16 +428,115 @@ mod tests {
     fn conflicting_hyphen_extension_does_not_erase_the_original_person() {
         let text = "Velun-Maravet";
         let location = RecognizerResult::new(EntityType::Location, 6, 13, 0.94, "ctx");
-        let got = merge_identity(
+        let got = finish_findings(
             text,
-            vec![location],
-            NerFindings {
-                primary: vec![person(0, 5, "ner")],
-                person_extensions: vec![person(0, text.len(), "ner")],
-            },
+            merge_identity(
+                text,
+                vec![location],
+                NerFindings {
+                    primary: vec![person(0, 5, "ner")],
+                    person_extensions: vec![person(0, text.len(), "ner")],
+                },
+            ),
         );
         assert_eq!(surfaces(text, &got), ["Velun", "Maravet"]);
         assert_eq!(got[1].entity_type, EntityType::Location);
+    }
+
+    #[derive(Debug)]
+    struct SyntheticIdentity {
+        model_end: usize,
+    }
+
+    impl SyntheticIdentity {
+        fn findings(&self, text: &str) -> NerFindings {
+            let (start, _) = find_span(text, "Aelvori");
+            merge_identity(
+                text,
+                detect_contextual_identities(text),
+                NerFindings {
+                    primary: vec![person(start, self.model_end, "ner")],
+                    ..Default::default()
+                },
+            )
+        }
+    }
+
+    impl Recognizer for SyntheticIdentity {
+        fn name(&self) -> &str {
+            "SyntheticIdentity"
+        }
+
+        fn supported_entities(&self) -> &[EntityType] {
+            &[EntityType::Person]
+        }
+
+        fn analyze(&self, text: &str, _language: &str) -> Result<Vec<RecognizerResult>> {
+            Ok(finish_findings(text, self.findings(text)))
+        }
+
+        fn analyze_with_supplemental(
+            &self,
+            text: &str,
+            _language: &str,
+        ) -> Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
+            Ok(prepare_extensions(text, self.findings(text)))
+        }
+
+        fn supplemental_after_coverage(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn analyzer_preserves_email_findings_and_stream_cuts_when_extending_names() {
+        let text = "My name is Aelvori Velun sample@example.invalid.";
+        let email = "sample@example.invalid";
+        let (email_start, email_end) = find_span(text, email);
+        let holdback = text.len() - email_start - 2;
+        let allow = |_: &RecognizerResult, _: &RecognizerResult| true;
+        let mut baseline = redact_core::AnalyzerEngine::new();
+        baseline
+            .recognizer_registry_mut()
+            .add_recognizer(std::sync::Arc::new(IdentityRecognizer::contextual_only()));
+        let baseline_cut = baseline.stream_prefix_len(text, holdback, &allow).unwrap();
+
+        for model_end in [email_start + "sample@".len(), email_end] {
+            let mut engine = redact_core::AnalyzerEngine::new();
+            engine
+                .recognizer_registry_mut()
+                .add_recognizer(std::sync::Arc::new(SyntheticIdentity { model_end }));
+            let result = engine.analyze(text, None).unwrap();
+            assert!(result.detected_entities.iter().any(|span| {
+                span.entity_type == EntityType::EmailAddress
+                    && (span.start, span.end) == (email_start, email_end)
+            }));
+            let (surname_start, surname_end) = find_span(text, "Velun");
+            assert!(result.detected_entities.iter().any(|span| {
+                span.entity_type == EntityType::Person
+                    && span.start <= surname_start
+                    && span.end >= surname_end
+            }));
+            assert_eq!(
+                engine.stream_prefix_len(text, holdback, &allow).unwrap(),
+                baseline_cut
+            );
+        }
+    }
+
+    #[test]
+    fn analyzer_can_keep_an_uncontested_full_name_in_one_finding() {
+        let text = "My name is Aelvori Velun.";
+        let name = "Aelvori Velun";
+        let (_, model_end) = find_span(text, name);
+        let mut engine = redact_core::AnalyzerEngine::new();
+        engine
+            .recognizer_registry_mut()
+            .add_recognizer(std::sync::Arc::new(SyntheticIdentity { model_end }));
+        assert_eq!(
+            surfaces(text, &engine.analyze(text, None).unwrap().detected_entities),
+            [name]
+        );
     }
 
     #[test]
