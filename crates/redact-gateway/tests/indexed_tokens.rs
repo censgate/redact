@@ -1060,9 +1060,10 @@ async fn expiry_maintenance_clears_only_expired_imported_ciphertext() {
             maintenance::{
                 CheckpointStore, Inventory, Limits, MaintenanceMetrics, StopReason, Worker,
             },
-            Kv2Store, TokenMapStore,
+            Kv2Store, TokenMapError, TokenMapStore,
         },
     };
+    use redact_token_store::{Error, LegacyValue, Vault};
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(4)
         .connect(&std::env::var("TOKEN_STORE_PG_URL").unwrap())
@@ -1081,7 +1082,8 @@ async fn expiry_maintenance_clears_only_expired_imported_ciphertext() {
         })
         .unwrap(),
     );
-    let key = Arc::new(Dek::from_bytes([11; 32]));
+    let key_bytes = [11; 32];
+    let key = Arc::new(Dek::from_bytes(key_bytes));
     let mapping = |token: &str, original: &str| TokenMapping {
         token: token.into(),
         entity_type: "EMAIL_ADDRESS".into(),
@@ -1102,18 +1104,51 @@ async fn expiry_maintenance_clears_only_expired_imported_ciphertext() {
             .await
             .unwrap();
     }
-    // One-second retention for values interned after import.
-    let store =
-        IndexedStore::new(target, source.clone(), key.clone(), Duration::from_secs(1)).unwrap();
+    let expired_token = "[EMAIL_ADDRESS_2]";
+    source
+        .put(
+            &tenant,
+            &live,
+            &[mapping(expired_token, "expired@example.invalid")],
+        )
+        .await
+        .unwrap();
+    let frozen = source.freeze(&tenant, &live).await.unwrap();
+    let imported = frozen
+        .mappings
+        .into_iter()
+        .map(|entry| LegacyValue {
+            expires_ms: if entry.token == expired_token {
+                0
+            } else {
+                i64::MAX
+            },
+            token: entry.token,
+            kind: entry.entity_type,
+            original: key.open(&entry.sealed_value).unwrap(),
+        })
+        .collect::<Vec<_>>();
+    let vault = Vault::new(target.clone(), key_bytes, 1, Duration::from_secs(10)).unwrap();
+    let scope = vault
+        .scope(&tenant, "gateway-subject-bound-v1", &live)
+        .unwrap();
+    vault.import_legacy(&scope, &imported).await.unwrap();
+    let store = IndexedStore::new(
+        target,
+        source.clone(),
+        key.clone(),
+        Duration::from_secs(3600),
+    )
+    .unwrap();
     let assigned = store
         .commit(
             &tenant,
             &live,
-            &[mapping("[EMAIL_ADDRESS_2]", "short-lived@example.invalid")],
+            &[mapping("[EMAIL_ADDRESS_3]", "durable@example.invalid")],
         )
         .await
         .unwrap();
-    let durable = assigned["[EMAIL_ADDRESS_2]"].clone();
+    let durable = assigned["[EMAIL_ADDRESS_3]"].clone();
     store
         .commit(
             &tenant,
@@ -1126,17 +1161,28 @@ async fn expiry_maintenance_clears_only_expired_imported_ciphertext() {
         .await
         .unwrap();
     let before = store
-        .lookup(&tenant, &live, &format!("{durable} [EMAIL_ADDRESS_1]"))
+        .lookup(
+            &tenant,
+            &live,
+            &format!("{durable} [EMAIL_ADDRESS_1] {expired_token}"),
+        )
         .await
         .unwrap();
-    assert_eq!(before[&durable], "short-lived@example.invalid");
+    assert_eq!(
+        before.get(&durable).map(String::as_str),
+        Some("durable@example.invalid")
+    );
+    assert_eq!(
+        before.get("[EMAIL_ADDRESS_1]").map(String::as_str),
+        Some("legacy@example.invalid")
+    );
+    assert!(!before.contains_key(expired_token));
     assert_eq!(
         store.maintenance_state(&tenant, &untouched).await.unwrap(),
         MaintenanceState::NotImported
     );
     // The direct entry point refuses to start a migration.
     assert!(store.purge_expired(&tenant, &untouched, 1).await.is_err());
-    tokio::time::sleep(Duration::from_millis(1500)).await;
 
     let lines = [&live, &untouched, &retired]
         .iter()
@@ -1162,25 +1208,25 @@ async fn expiry_maintenance_clears_only_expired_imported_ciphertext() {
     );
     // Expired ciphertext is gone; the unexpired imported identity still restores.
     let after = store
-        .lookup(&tenant, &live, &format!("{durable} [EMAIL_ADDRESS_1]"))
-        .await
-        .unwrap();
-    assert!(!after.contains_key(&durable), "expired value restored");
-    assert_eq!(after["[EMAIL_ADDRESS_1]"], "legacy@example.invalid");
-    // The expired identity stays reserved: reuse never binds a new token.
-    if let Ok(again) = store
-        .commit(
+        .lookup(
             &tenant,
             &live,
-            &[mapping("[EMAIL_ADDRESS_3]", "short-lived@example.invalid")],
+            &format!("{durable} [EMAIL_ADDRESS_1] {expired_token}"),
         )
         .await
-    {
-        assert_eq!(
-            again["[EMAIL_ADDRESS_3]"], durable,
-            "expired identity rebound"
-        );
-    }
+        .unwrap();
+    assert_eq!(after, before);
+    // The expired identity stays reserved: reuse never binds a new token.
+    assert!(matches!(
+        store
+            .commit(
+                &tenant,
+                &live,
+                &[mapping("[EMAIL_ADDRESS_4]", "expired@example.invalid")]
+            )
+            .await,
+        Err(TokenMapError::Indexed(Error::Retired))
+    ));
     // Maintenance did not migrate the never-imported context.
     assert_eq!(
         store.maintenance_state(&tenant, &untouched).await.unwrap(),
