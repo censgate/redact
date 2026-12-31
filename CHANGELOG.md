@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-31
+
 ## [0.14.0] - 2026-12-22
 
 ### Changed
@@ -656,4 +658,4 @@ See [README.md](README.md) for usage examples.
 ## Previous Releases (Go Implementation)
 
 For historical reference, versions v0.1.0 through v0.4.1 were the Go implementation.
-Those versions are no longer maintained. Please upgrade to v0.14.0 or later.
+Those versions are no longer maintained. Please upgrade to v0.14.1 or later.
