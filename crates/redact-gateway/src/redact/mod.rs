@@ -306,7 +306,22 @@ impl<'a> RedactionContext<'a> {
                 EntityAction::Tokenize => {
                     let original = slice(text, &entity);
                     match self.session.as_deref_mut() {
-                        Some(session) => Some(session.token_for(&entity.entity_type, original)?),
+                        Some(session) => {
+                            let without_leading = original.trim_start();
+                            let value = without_leading.trim_end();
+                            if value.is_empty() {
+                                Some(original.to_owned())
+                            } else {
+                                let token = session.token_for(&entity.entity_type, value)?;
+                                let leading = &original[..original.len() - without_leading.len()];
+                                let trailing = &without_leading[value.len()..];
+                                Some(if leading.is_empty() && trailing.is_empty() {
+                                    token
+                                } else {
+                                    format!("{leading}{token}{trailing}")
+                                })
+                            }
+                        }
                         None => {
                             if let Some(span) = &policy {
                                 spans::finish_policy_evaluate(
@@ -740,6 +755,90 @@ mod tests {
             dek.open(&mapping.sealed_value).unwrap(),
             "alice@example.com"
         );
+    }
+
+    #[test]
+    fn tokenize_restores_spacing_around_a_reused_surname() {
+        use redact_core::recognizers::Recognizer;
+
+        #[derive(Debug)]
+        struct OverlappingName;
+
+        impl Recognizer for OverlappingName {
+            fn name(&self) -> &str {
+                "synthetic_name"
+            }
+
+            fn supported_entities(&self) -> &[EntityType] {
+                &[EntityType::Person]
+            }
+
+            fn analyze(&self, text: &str, _: &str) -> anyhow::Result<Vec<RecognizerResult>> {
+                Ok(["Zynvar now", "Veyluma"]
+                    .into_iter()
+                    .zip(["Zynvar", "Veyluma"])
+                    .map(|(marker, name)| {
+                        let start = text.find(marker).unwrap();
+                        RecognizerResult::new(
+                            EntityType::Person,
+                            start,
+                            start + name.len(),
+                            0.9,
+                            self.name(),
+                        )
+                    })
+                    .collect())
+            }
+
+            fn analyze_with_supplemental(
+                &self,
+                text: &str,
+                language: &str,
+            ) -> anyhow::Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
+                let primary = self.analyze(text, language)?;
+                let mut longer = primary[1].clone();
+                longer.end = text.find('@').unwrap();
+                Ok((primary, vec![longer]))
+            }
+
+            fn supplemental_after_coverage(&self) -> bool {
+                true
+            }
+        }
+
+        let mut engine = engine();
+        engine
+            .recognizer_registry_mut()
+            .add_recognizer(Arc::new(OverlappingName));
+        let profile = profile_with(EntityAction::Tokenize);
+        let dek = Arc::new(Dek::generate().unwrap());
+        let standalone = "ask Zynvar now";
+        let with_email = "My name is Veyluma\u{2003}Zynvar \tzynvar@example.invalid";
+        for input in [
+            format!("{standalone}. {with_email}"),
+            format!("{with_email}. {standalone}"),
+        ] {
+            let mut session = TokenSession::new("", "", dek.clone());
+            let redacted = RedactionContext::with_session(&engine, &profile, &mut session)
+                .redact(&input)
+                .unwrap();
+            assert!(!redacted.contains("Zynvar"));
+            assert!(!redacted.contains("example.invalid"));
+            let lookup = session
+                .new_mappings()
+                .iter()
+                .map(|mapping| {
+                    (
+                        mapping.token.clone(),
+                        dek.open(&mapping.sealed_value).unwrap(),
+                    )
+                })
+                .collect();
+            let (restored, outcome) = token::restore_text(&redacted, &lookup);
+            assert_eq!(outcome.restored, 4);
+            assert_eq!(lookup.len(), 3);
+            assert_eq!(restored, input);
+        }
     }
 
     #[test]
