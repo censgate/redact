@@ -75,6 +75,7 @@ impl RecognizerRegistry {
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
+        let mut extensions = Vec::new();
         let mut fallback = Vec::new();
 
         for recognizer in &self.recognizers {
@@ -92,7 +93,11 @@ impl RecognizerRegistry {
                 fallback.extend(recognizer.analyze_uncovered(text, &results));
             }
             all_results.extend(results);
-            supplemental.extend(extra);
+            if recognizer.supplemental_after_coverage() {
+                extensions.extend(extra);
+            } else {
+                supplemental.extend(extra);
+            }
         }
 
         let resolved = Self::resolve_with_supplemental(
@@ -101,7 +106,12 @@ impl RecognizerRegistry {
             can_replace,
             preserve_coverage,
         );
-        Ok(Self::fill_fallback_gaps(resolved, fallback))
+        if preserve_coverage {
+            let extended = Self::extend_coverage(resolved, extensions, can_replace);
+            Ok(Self::fill_fallback_gaps(extended, fallback))
+        } else {
+            Ok(resolved)
+        }
     }
 
     /// Analyze text using only specific entity types
@@ -113,6 +123,7 @@ impl RecognizerRegistry {
     ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
+        let mut extensions = Vec::new();
         let mut fallback = Vec::new();
 
         // Get unique recognizers that support the requested entities
@@ -150,16 +161,40 @@ impl RecognizerRegistry {
                 .collect();
 
             all_results.extend(filtered);
-            supplemental.extend(
-                extra
-                    .into_iter()
-                    .filter(|r| entity_types.contains(&r.entity_type)),
-            );
+            let supplements = extra
+                .into_iter()
+                .filter(|r| entity_types.contains(&r.entity_type));
+            if recognizer.supplemental_after_coverage() {
+                extensions.extend(supplements);
+            } else {
+                supplemental.extend(supplements);
+            }
         }
 
-        let resolved =
-            Self::resolve_with_supplemental(all_results, supplemental, &|_, _| true, true);
-        Ok(Self::fill_fallback_gaps(resolved, fallback))
+        let allow = |_: &RecognizerResult, _: &RecognizerResult| true;
+        let resolved = Self::resolve_with_supplemental(all_results, supplemental, &allow, true);
+        let extended = Self::extend_coverage(resolved, extensions, &allow);
+        Ok(Self::fill_fallback_gaps(extended, fallback))
+    }
+
+    fn extend_coverage(
+        resolved: Vec<RecognizerResult>,
+        extensions: Vec<RecognizerResult>,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+    ) -> Vec<RecognizerResult> {
+        if extensions.is_empty() {
+            return resolved;
+        }
+        Self::resolve_with_supplemental(
+            resolved,
+            extensions,
+            &|previous, candidate| {
+                previous.entity_type == candidate.entity_type
+                    && previous.recognizer_name == candidate.recognizer_name
+                    && can_replace(previous, candidate)
+            },
+            true,
+        )
     }
 
     fn fill_fallback_gaps(

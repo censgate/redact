@@ -54,6 +54,13 @@ pub trait Recognizer: Send + Sync + Debug {
         Vec::new()
     }
 
+    /// Process supplements after ordinary coverage is resolved, without moving
+    /// streaming boundaries. They may extend a finding of the same type and
+    /// source, but cannot replace a different finding.
+    fn supplemental_after_coverage(&self) -> bool {
+        false
+    }
+
     /// Get the minimum confidence score for this recognizer
     fn min_score(&self) -> f32 {
         0.0

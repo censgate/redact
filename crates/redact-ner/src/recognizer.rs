@@ -14,6 +14,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tracing::{debug, info, warn};
 
+#[derive(Default)]
+pub(crate) struct NerFindings {
+    pub(crate) primary: Vec<RecognizerResult>,
+    pub(crate) person_extensions: Vec<RecognizerResult>,
+}
+
 /// Pad buckets used when the ONNX `input_ids` sequence dim is dynamic.
 /// Fixed-length exports keep `max_seq_length` (default 512).
 const PAD_BUCKETS: &[usize] = &[32, 64, 128, 256, 512];
@@ -650,8 +656,9 @@ impl NerRecognizer {
         predictions: &[usize],
         probabilities: &[f32],
         offsets: &[(usize, usize)],
-    ) -> Vec<RecognizerResult> {
+    ) -> NerFindings {
         let mut results = Vec::new();
+        let mut person_extensions = Vec::new();
         let mut current_entity: Option<(EntityType, usize, usize, Vec<f32>)> = None;
 
         for (idx, (&pred_id, &prob)) in predictions.iter().zip(probabilities.iter()).enumerate() {
@@ -717,6 +724,28 @@ impl NerRecognizer {
                 if let Some((entity_type, start, end, probs)) = current_entity.take() {
                     let avg_confidence = probs.iter().sum::<f32>() / probs.len() as f32;
                     if avg_confidence >= self.config.min_confidence {
+                        if entity_type == EntityType::Person && label == "O" {
+                            let joined_end = self.attached_person_continuation(
+                                text,
+                                end,
+                                offsets[idx],
+                                predictions[idx + 1..]
+                                    .iter()
+                                    .copied()
+                                    .zip(probabilities[idx + 1..].iter().copied())
+                                    .zip(offsets[idx + 1..].iter().copied()),
+                            );
+                            if joined_end > end {
+                                let (start, end) = word_bounds(text, start, joined_end);
+                                person_extensions.push(RecognizerResult::new(
+                                    EntityType::Person,
+                                    start,
+                                    end,
+                                    avg_confidence,
+                                    self.name(),
+                                ));
+                            }
+                        }
                         results.push(RecognizerResult::new(
                             entity_type,
                             start,
@@ -743,7 +772,48 @@ impl NerRecognizer {
             }
         }
 
-        widen_to_words(text, results)
+        NerFindings {
+            primary: widen_to_words(text, results),
+            person_extensions,
+        }
+    }
+
+    fn attached_person_continuation(
+        &self,
+        text: &str,
+        end: usize,
+        (hyphen_start, hyphen_end): (usize, usize),
+        following: impl Iterator<Item = ((usize, f32), (usize, usize))>,
+    ) -> usize {
+        if end != hyphen_start
+            || !matches!(text.get(hyphen_start..hyphen_end), Some("-" | "‐" | "‑"))
+            || !text
+                .get(..end)
+                .is_some_and(|prefix| prefix.ends_with(char::is_alphabetic))
+        {
+            return end;
+        }
+        let mut joined_end = hyphen_end;
+        for ((prediction, confidence), (start, stop)) in following {
+            if start != joined_end
+                || confidence < self.config.min_confidence
+                || !text
+                    .get(start..stop)
+                    .is_some_and(|piece| piece.starts_with(char::is_alphabetic))
+                || !self.config.id2label.get(&prediction).is_some_and(|label| {
+                    label.starts_with("I-")
+                        && self.map_label_to_entity(label) == Some(EntityType::Person)
+                })
+            {
+                break;
+            }
+            joined_end = stop;
+        }
+        if joined_end == hyphen_end {
+            end
+        } else {
+            joined_end
+        }
     }
 }
 
@@ -804,20 +874,27 @@ fn word_bounds(text: &str, start: usize, end: usize) -> (usize, usize) {
 }
 
 impl NerRecognizer {
+    pub(crate) fn analyze_with_extensions(&self, text: &str) -> Result<NerFindings> {
+        self.scan(text, |tokens| {
+            pad_length(tokens, self.config.max_seq_length, self.dynamic_seq)
+        })
+    }
+
     /// Run NER with an explicit pad length. Used to prove bucketed pad matches
     /// fixed-512 detections on the same model.
     pub fn analyze_padded(&self, text: &str, pad: usize) -> Result<Vec<RecognizerResult>> {
         self.scan(text, |tokens| {
             pad.max(tokens).min(self.config.max_seq_length)
         })
+        .map(|findings| finish_findings(text, findings))
     }
 
     /// Scan all of `text`. The model reads at most `max_seq_length` tokens at
     /// once, so longer text goes through in overlapping windows. An entity
     /// found in any window counts.
-    fn scan(&self, text: &str, pad_to: impl Fn(usize) -> usize) -> Result<Vec<RecognizerResult>> {
+    fn scan(&self, text: &str, pad_to: impl Fn(usize) -> usize) -> Result<NerFindings> {
         if !self.is_available() {
-            return Ok(vec![]);
+            return Ok(NerFindings::default());
         }
         let tokenizer = self.tokenizer.as_ref().unwrap();
         let pad_id = tokenizer.get_padding_id().unwrap_or(0);
@@ -834,7 +911,7 @@ impl NerRecognizer {
             ));
         }
 
-        let mut results = Vec::new();
+        let mut results = NerFindings::default();
         for mut window in encoding.windows(self.config.max_seq_length) {
             window.pad_to_length(pad_to(window.ids.len()), pad_id);
             let logits = self.infer(&window.ids, &window.attention_mask)?;
@@ -852,15 +929,69 @@ impl NerRecognizer {
                     (pred_id, max_prob)
                 })
                 .unzip();
-            results.extend(self.parse_bio_tags(
-                text,
-                &predictions,
-                &probabilities,
-                &window.offsets,
-            ));
+            let findings = self.parse_bio_tags(text, &predictions, &probabilities, &window.offsets);
+            results.primary.extend(findings.primary);
+            results.person_extensions.extend(findings.person_extensions);
         }
-        Ok(merge_windows(results))
+        results.primary = merge_windows(results.primary);
+        Ok(results)
     }
+}
+
+pub(crate) fn extend_person_span(
+    results: &mut [RecognizerResult],
+    candidate: &RecognizerResult,
+    sealed: &[(usize, usize)],
+) {
+    if sealed
+        .iter()
+        .any(|&(start, end)| candidate.start < end && start < candidate.end)
+    {
+        return;
+    }
+    let mut overlaps = results
+        .iter_mut()
+        .filter(|span| span.overlaps_with(candidate));
+    if let Some(person) = overlaps.next() {
+        if person.entity_type == EntityType::Person && overlaps.next().is_none() {
+            person.start = person.start.min(candidate.start);
+            person.end = person.end.max(candidate.end);
+        }
+    }
+}
+
+pub(crate) fn finish_findings(text: &str, mut findings: NerFindings) -> Vec<RecognizerResult> {
+    if !findings.person_extensions.is_empty() {
+        let sealed = crate::contextual_identity::vault_token_spans(text);
+        for candidate in &findings.person_extensions {
+            extend_person_span(&mut findings.primary, candidate, &sealed);
+        }
+    }
+    findings.primary
+}
+
+pub(crate) fn prepare_extensions(
+    text: &str,
+    mut findings: NerFindings,
+) -> (Vec<RecognizerResult>, Vec<RecognizerResult>) {
+    if findings.person_extensions.is_empty() {
+        return (findings.primary, Vec::new());
+    }
+    let widened = finish_findings(
+        text,
+        NerFindings {
+            primary: findings.primary.clone(),
+            person_extensions: std::mem::take(&mut findings.person_extensions),
+        },
+    );
+    let extensions = widened
+        .into_iter()
+        .zip(&findings.primary)
+        .filter_map(|(new, original)| {
+            ((new.start, new.end) != (original.start, original.end)).then_some(new)
+        })
+        .collect();
+    (findings.primary, extensions)
 }
 
 /// Neighbouring windows report the entities they share twice, and one of them
@@ -899,9 +1030,21 @@ impl Recognizer for NerRecognizer {
     }
 
     fn analyze(&self, text: &str, _language: &str) -> Result<Vec<RecognizerResult>> {
-        self.scan(text, |tokens| {
-            pad_length(tokens, self.config.max_seq_length, self.dynamic_seq)
-        })
+        self.analyze_with_extensions(text)
+            .map(|findings| finish_findings(text, findings))
+    }
+
+    fn analyze_with_supplemental(
+        &self,
+        text: &str,
+        _language: &str,
+    ) -> Result<(Vec<RecognizerResult>, Vec<RecognizerResult>)> {
+        self.analyze_with_extensions(text)
+            .map(|findings| prepare_extensions(text, findings))
+    }
+
+    fn supplemental_after_coverage(&self) -> bool {
+        true
     }
 
     fn supports_language(&self, language: &str) -> bool {
@@ -957,6 +1100,7 @@ mod tests {
 
     const O: usize = 0;
     const B_PER: usize = 1;
+    const I_PER: usize = 2;
     const B_ORG: usize = 3;
     const I_ORG: usize = 4;
     const B_LOC: usize = 5;
@@ -968,11 +1112,84 @@ mod tests {
         let (predictions, offsets): (Vec<usize>, Vec<(usize, usize)>) =
             tagged.iter().copied().unzip();
         let probabilities = vec![0.9; predictions.len()];
-        recognizer
-            .parse_bio_tags(text, &predictions, &probabilities, &offsets)
-            .into_iter()
-            .map(|r| (r.entity_type, text[r.start..r.end].to_string()))
-            .collect()
+        finish_findings(
+            text,
+            recognizer.parse_bio_tags(text, &predictions, &probabilities, &offsets),
+        )
+        .into_iter()
+        .map(|r| (r.entity_type, text[r.start..r.end].to_string()))
+        .collect()
+    }
+
+    #[test]
+    fn person_continues_across_an_attached_hyphen_tagged_outside() {
+        let mut covered = 0;
+        for hyphen in ['-', '‐', '‑'] {
+            for first in ["Aelvori", "Belvori", "Celvori", "Delvori"] {
+                let name = format!("{first} Velun{hyphen}Maravet");
+                let hyphen_start = first.len() + " Velun".len();
+                let continuation = hyphen_start + hyphen.len_utf8();
+                let got = spans(
+                    &name,
+                    &[
+                        (B_PER, (0, first.len())),
+                        (I_PER, (first.len() + 1, hyphen_start)),
+                        (O, (hyphen_start, continuation)),
+                        (I_PER, (continuation, continuation + 3)),
+                        (I_PER, (continuation + 3, name.len())),
+                    ],
+                );
+                if got == [(EntityType::Person, name)] {
+                    covered += 1;
+                }
+            }
+        }
+        assert_eq!(covered, 12, "complete synthetic hyphenated names covered");
+    }
+
+    #[test]
+    fn person_hyphen_recovery_requires_an_attached_person_continuation() {
+        for (text, tagged) in [
+            (
+                "Velun- Maravet",
+                [(B_PER, (0, 5)), (O, (5, 6)), (I_PER, (7, 14))],
+            ),
+            (
+                "Velun -Maravet",
+                [(B_PER, (0, 5)), (O, (6, 7)), (I_PER, (7, 14))],
+            ),
+            (
+                "Velun.Maravet",
+                [(B_PER, (0, 5)), (O, (5, 6)), (I_PER, (6, 13))],
+            ),
+            (
+                "Velun-Maravet",
+                [(B_PER, (0, 5)), (O, (5, 6)), (I_LOC, (6, 13))],
+            ),
+        ] {
+            assert_eq!(spans(text, &tagged), [(EntityType::Person, "Velun".into())]);
+        }
+        assert_eq!(
+            spans(
+                "Velun-Maravet",
+                &[(B_PER, (0, 5)), (O, (5, 6)), (B_PER, (6, 13))]
+            ),
+            [
+                (EntityType::Person, "Velun".into()),
+                (EntityType::Person, "Maravet".into())
+            ]
+        );
+
+        let recognizer = NerRecognizer::from_config(NerConfig::default()).unwrap();
+        let result = recognizer.parse_bio_tags(
+            "Velun-Maravet",
+            &[B_PER, O, I_PER],
+            &[0.9, 0.9, 0.1],
+            &[(0, 5), (5, 6), (6, 13)],
+        );
+        assert_eq!(result.primary.len(), 1);
+        assert_eq!((result.primary[0].start, result.primary[0].end), (0, 5));
+        assert!(result.person_extensions.is_empty());
     }
 
     #[test]
