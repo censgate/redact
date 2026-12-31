@@ -587,6 +587,22 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_card_fallback_does_not_weaken_existing_protection() {
+        let engine = engine_with_pii_packs();
+        let mut profile = (*PolicySet::default().default_profile()).clone();
+        profile.mask.preserve_format = false;
+        profile.mask.end_chars = 4;
+        let text = "参照202-555-0124 4111 1111 1111 1111です。";
+        let output = RedactionContext::for_response(&engine, &profile)
+            .redact(text)
+            .unwrap();
+        assert!(
+            !output.bytes().any(|byte| byte.is_ascii_digit()),
+            "{output}"
+        );
+    }
+
+    #[test]
     fn overlapping_number_pairs_are_redacted_in_stream_prefix_and_tail() {
         check_overlapping_number_pairs(|engine, profile, text| {
             let pending = format!("{text} Done.");

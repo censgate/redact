@@ -8,6 +8,10 @@ use crate::types::EntityType;
 use anyhow::Result;
 use lazy_static::lazy_static;
 use std::collections::HashMap;
+use std::ops::Range;
+
+const CREDIT_CARD_SCORE: f32 = 0.9;
+const CARD_GROUP_TAILS: &[&[usize]] = &[&[4, 4, 4, 3], &[4, 4, 4], &[6, 5]];
 
 /// A built-in detection pattern expressed as data.
 ///
@@ -315,7 +319,7 @@ impl PatternRecognizer {
         let _ = self.add_pattern(
             EntityType::CreditCard,
             r"(?:^|[^0-9A-Za-z])((?:\d[ \-]?){12,18}\d)(?:[^0-9]|$)",
-            0.9,
+            CREDIT_CARD_SCORE,
         );
 
         // US SSN (simplified pattern - Rust regex doesn't support lookahead)
@@ -641,6 +645,81 @@ impl PatternRecognizer {
     }
 }
 
+fn adjacent_card_spans(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    bytes
+        .chunk_by(|left, right| left.is_ascii_digit() == right.is_ascii_digit())
+        .filter_map(move |run| {
+            let start = offset;
+            offset += run.len();
+            if !run[0].is_ascii_digit()
+                || text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|chr| chr.is_ascii_alphanumeric() || chr.is_numeric())
+            {
+                return None;
+            }
+
+            let left = (start >= 2).then(|| (bytes[start - 1], bytes[start - 2]));
+            if left.is_some_and(|(separator, byte)| separator == b'-' && byte.is_ascii_digit()) {
+                return None;
+            }
+            let preceded_by_number =
+                left.is_some_and(|(separator, byte)| separator == b' ' && byte.is_ascii_digit());
+            let valid_end = |&end: &usize| {
+                let followed_by_number = match bytes.get(end..end + 2) {
+                    Some([b'-', digit]) if digit.is_ascii_digit() => return false,
+                    Some([b' ', digit]) if digit.is_ascii_digit() => true,
+                    _ => false,
+                };
+                (preceded_by_number || followed_by_number)
+                    && !text[end..].chars().next().is_some_and(char::is_numeric)
+                    && validate_entity(&EntityType::CreditCard, &text[start..end]) > 0.0
+            };
+
+            let end = match run.len() {
+                13..=19 => Some(offset).filter(valid_end),
+                4 => CARD_GROUP_TAILS
+                    .iter()
+                    .filter_map(|groups| grouped_card_end(bytes, offset, groups))
+                    .find(valid_end),
+                _ => None,
+            }?;
+            Some(start..end)
+        })
+}
+
+fn grouped_card_end(bytes: &[u8], mut end: usize, groups: &[usize]) -> Option<usize> {
+    let separator = *bytes.get(end)?;
+    if !matches!(separator, b' ' | b'-') {
+        return None;
+    }
+    for &width in groups {
+        let group = bytes.get(end..end + width + 1)?;
+        if group[0] != separator || !group[1..].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        end += width + 1;
+    }
+    Some(end)
+}
+
+fn is_regular_card(value: &[u8]) -> bool {
+    let first_width = value
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    match first_width {
+        13..=19 => first_width == value.len(),
+        4 => CARD_GROUP_TAILS
+            .iter()
+            .any(|groups| grouped_card_end(value, first_width, groups) == Some(value.len())),
+        _ => false,
+    }
+}
+
 /// Context radius in Unicode scalar values, so non-ASCII text gets the same reach as ASCII.
 const CONTEXT_CHARS: usize = 50;
 
@@ -754,7 +833,9 @@ impl Recognizer for PatternRecognizer {
 
     fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>> {
         let (mut results, supplemental) = self.analyze_with_supplemental(text, language)?;
+        let fallback = self.analyze_uncovered(text, &results);
         results.extend(supplemental);
+        results.extend(fallback);
         Ok(results)
     }
 
@@ -842,6 +923,48 @@ impl Recognizer for PatternRecognizer {
         }
 
         Ok((primary, supplemental))
+    }
+
+    fn analyze_uncovered(&self, text: &str, primary: &[RecognizerResult]) -> Vec<RecognizerResult> {
+        let mut spans = adjacent_card_spans(text).peekable();
+        if !(CREDIT_CARD_SCORE >= self.min_score && spans.peek().is_some()) {
+            return Vec::new();
+        }
+        let mut existing: Vec<_> = primary
+            .iter()
+            .filter(|hit| {
+                hit.entity_type == EntityType::CreditCard
+                    && text
+                        .as_bytes()
+                        .get(hit.start..hit.end)
+                        .is_some_and(is_regular_card)
+            })
+            .collect();
+        existing.sort_unstable_by_key(|hit| hit.start);
+        let mut existing = existing.into_iter().peekable();
+        let mut covered_until = 0;
+        let mut fallback = Vec::new();
+        for span in spans {
+            while let Some(hit) = existing.next_if(|hit| hit.start <= span.start) {
+                covered_until = covered_until.max(hit.end);
+            }
+            if span.start < covered_until || existing.peek().is_some_and(|hit| hit.start < span.end)
+            {
+                continue;
+            }
+            covered_until = span.end;
+            fallback.push(
+                RecognizerResult::new(
+                    EntityType::CreditCard,
+                    span.start,
+                    span.end,
+                    CREDIT_CARD_SCORE,
+                    self.name(),
+                )
+                .with_text(text),
+            );
+        }
+        fallback
     }
 
     fn min_score(&self) -> f32 {
@@ -984,6 +1107,70 @@ mod tests {
             .iter()
             .find(|r| r.entity_type == EntityType::CreditCard);
         assert!(cc_result.is_some());
+    }
+
+    #[test]
+    fn cards_are_detected_beside_other_numbers() {
+        let recognizer = PatternRecognizer::new();
+        for card in [
+            "4111111111111111",
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+            "3782 822463 10005",
+            "4111 1111 1111 1111 110",
+        ] {
+            for neighbor in ["202-555-0124", "123-45-6789", "07700 900123"] {
+                for text in [
+                    format!("Ref: {card} {neighbor}."),
+                    format!("参照{neighbor} {card}です。"),
+                ] {
+                    let start = text.find(card).unwrap();
+                    let results = recognizer.analyze(&text, "en").unwrap();
+                    assert!(
+                        results.iter().any(|hit| {
+                            hit.entity_type == EntityType::CreditCard
+                                && hit.start == start
+                                && hit.end == start + card.len()
+                        }),
+                        "expected exact card span in {text}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjacent_card_fallback_keeps_checksum_and_digit_boundaries() {
+        for text in [
+            "Ref: 202-555-0124 4111 1111 1111 1112.",
+            "Ref: 202-555-0124 41111111111111111100.",
+            "Ref: 202-555-0124 123-45-6789.",
+            "Ref: 202-555-0124 ９4111111111111111.",
+        ] {
+            assert!(adjacent_card_spans(text).next().is_none(), "{text}");
+        }
+        let text = "Ref: 4111 1111 1111 1111 5555 5555 5555 4444.";
+        let recognizer = PatternRecognizer::new();
+        let found: Vec<_> = recognizer
+            .analyze(text, "en")
+            .unwrap()
+            .into_iter()
+            .filter(|hit| hit.entity_type == EntityType::CreditCard)
+            .map(|hit| &text[hit.start..hit.end])
+            .collect();
+        assert_eq!(found, ["4111 1111 1111 1111", "5555 5555 5555 4444"]);
+    }
+
+    #[test]
+    fn adjacent_card_fallback_works_with_entity_filtering() {
+        let engine = crate::AnalyzerEngine::new();
+        let text = "Ref: 4111111111111111 202-555-0124.";
+        let result = engine
+            .analyze_with_entities(text, &[EntityType::CreditCard], None)
+            .unwrap();
+        assert_eq!(result.detected_entities.len(), 1);
+        let card = &result.detected_entities[0];
+        assert_eq!(&text[card.start..card.end], "4111111111111111");
     }
 
     #[test]

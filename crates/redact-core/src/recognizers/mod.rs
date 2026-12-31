@@ -44,6 +44,16 @@ pub trait Recognizer: Send + Sync + Debug {
         Ok((self.analyze(text, language)?, Vec::new()))
     }
 
+    /// Return fallback matches that may fill gaps but never replace an
+    /// existing resolved span or affect an incremental cut point.
+    fn analyze_uncovered(
+        &self,
+        _text: &str,
+        _primary: &[RecognizerResult],
+    ) -> Vec<RecognizerResult> {
+        Vec::new()
+    }
+
     /// Process supplements after ordinary coverage is resolved, without moving
     /// streaming boundaries. They may extend a finding of the same type and
     /// source, but cannot replace a different finding.
