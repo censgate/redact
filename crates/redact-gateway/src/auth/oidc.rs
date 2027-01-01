@@ -298,7 +298,7 @@ impl OidcAuthenticator {
         let tenant = self.resolve_tenant(&claims)?;
         let profile = self.resolve_profile(&claims);
 
-        debug!(subject = %subject, tenant = %tenant, "oidc authentication succeeded");
+        debug!("oidc authentication succeeded");
 
         Ok(AuthContext {
             subject: Some(subject),

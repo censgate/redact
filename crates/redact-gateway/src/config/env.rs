@@ -158,23 +158,28 @@ fn first(keys: &[&str]) -> Option<String> {
         .find(|value| !value.is_empty())
 }
 
-fn parse<T: FromStr>(key: &str, raw: &str) -> Result<T, ConfigError>
-where
-    T::Err: std::fmt::Display,
-{
-    raw.parse::<T>().map_err(|e| ConfigError::InvalidValue {
-        key: key.to_string(),
-        message: e.to_string(),
+fn parse<T: FromStr<Err = std::num::ParseIntError>>(
+    key: &'static str,
+    raw: &str,
+) -> Result<T, ConfigError> {
+    raw.parse::<T>().map_err(|error| ConfigError::InvalidValue {
+        key,
+        message: match error.kind() {
+            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                "The number is out of range."
+            }
+            _ => "Expected an integer.",
+        },
     })
 }
 
-fn parse_bool(key: &str, raw: &str) -> Result<bool, ConfigError> {
+fn parse_bool(key: &'static str, raw: &str) -> Result<bool, ConfigError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" | "enabled" => Ok(true),
         "0" | "false" | "no" | "off" | "disabled" => Ok(false),
-        other => Err(ConfigError::InvalidValue {
-            key: key.to_string(),
-            message: format!("expected a boolean, got `{other}`"),
+        _ => Err(ConfigError::InvalidValue {
+            key,
+            message: "Expected a boolean.",
         }),
     }
 }
@@ -222,10 +227,10 @@ pub fn load_from(
 
     if matches!(source, ConfigSourceKind::File | ConfigSourceKind::Layered) {
         let path = file.ok_or_else(|| {
-            ConfigError::Invalid(format!(
-                "config source is `{}` but {CONFIG_FILE} is not set",
-                source.as_str()
-            ))
+            ConfigError::invalid(
+                CONFIG_FILE,
+                "A configuration file is required with this source.",
+            )
         })?;
         let document = GatewayDocument::from_path(&path)?;
         let base_dir = path.parent().map(std::path::Path::to_path_buf);
@@ -424,6 +429,7 @@ pub fn overlay_env(config: &mut ResolvedConfig) -> Result<(), ConfigError> {
     if let Some(path) = first(&[POLICY_FILE]) {
         let path = PathBuf::from(path);
         let text = std::fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+            field: POLICY_FILE,
             path: path.display().to_string(),
             source,
         })?;
@@ -435,11 +441,8 @@ pub fn overlay_env(config: &mut ResolvedConfig) -> Result<(), ConfigError> {
         let mut policy = (*config.policy).clone();
         if !policy.profiles.contains_key(&value) {
             return Err(ConfigError::InvalidValue {
-                key: DEFAULT_PROFILE.to_string(),
-                message: format!(
-                    "unknown profile `{value}`; configured profiles are {:?}",
-                    policy.profile_names()
-                ),
+                key: DEFAULT_PROFILE,
+                message: "The profile is not defined.",
             });
         }
         policy.default_profile = value;
