@@ -368,3 +368,12 @@ fn optional_providers_v1_loads_explicitly_and_stays_off_the_tree_walk() {
         "tree walk must not load providers-v1: {walked_hits:?}"
     );
 }
+
+#[test]
+fn every_shipped_pack_loads_in_full() {
+    let optional = repo_patterns_dir().join("optional");
+    for dir in [repo_patterns_dir(), optional] {
+        let packs = redact_gateway::packs::load_packs_in_full(&[dir]).expect("shipped packs");
+        assert!(!packs.is_empty());
+    }
+}
