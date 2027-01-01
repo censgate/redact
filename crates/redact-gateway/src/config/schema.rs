@@ -229,12 +229,16 @@ pub struct TelemetryDocument {
 impl GatewayDocument {
     /// Parse a configuration document from a YAML string.
     pub fn from_yaml(yaml: &str, origin: &str) -> Result<Self, ConfigError> {
-        serde_norway::from_str(yaml).map_err(|e| ConfigError::Parse {
-            path: origin.to_string(),
-            message: e.to_string(),
-            position: e
-                .location()
-                .map(|location| (location.line(), location.column())),
+        serde_norway::from_str(yaml).map_err(|error| {
+            let message = error.to_string();
+            let (position, duplicate_field) =
+                super::yaml_diagnostic::position(yaml, &error, &message);
+            ConfigError::Parse {
+                path: origin.to_string(),
+                message,
+                position,
+                duplicate_field,
+            }
         })
     }
 

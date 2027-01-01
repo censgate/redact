@@ -12,6 +12,7 @@
 
 pub mod env;
 pub mod schema;
+pub(crate) mod yaml_diagnostic;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,6 +56,8 @@ pub enum ConfigError {
         message: String,
         /// One-based line and column, if reported by the parser.
         position: Option<(usize, usize)>,
+        /// Whether a field was repeated in the same mapping.
+        duplicate_field: bool,
     },
 
     /// The resulting configuration is not internally consistent.
@@ -91,21 +94,27 @@ impl ConfigError {
                 };
                 ("io", *field, message, None)
             }
-            Self::Parse { position, .. } => (
+            Self::Parse {
+                position,
+                duplicate_field,
+                ..
+            } => (
                 "parse",
                 "config",
-                "Invalid YAML syntax or field value.",
+                yaml_diagnostic::reason(*duplicate_field),
                 *position,
             ),
             Self::Invalid { field, message } => ("invalid_configuration", *field, *message, None),
             Self::Policy(error) => {
                 let (field, message, position) = match error {
-                    PolicyError::Parse(source) => (
+                    PolicyError::Parse {
+                        position,
+                        duplicate_field,
+                        ..
+                    } => (
                         "policy_file",
-                        "Invalid YAML syntax or field value.",
-                        source
-                            .location()
-                            .map(|location| (location.line(), location.column())),
+                        yaml_diagnostic::reason(*duplicate_field),
+                        *position,
                     ),
                     PolicyError::UnknownAction(_) => {
                         ("policy.profiles", "Unsupported action.", None)

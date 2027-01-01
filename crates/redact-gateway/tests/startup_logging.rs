@@ -55,6 +55,56 @@ fn startup_policy_file_error_reports_position_without_identifiers() {
 }
 
 #[test]
+fn startup_duplicate_yaml_field_points_to_the_repeated_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let value = "synthetic-duplicate-field-value";
+    let path = directory.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        format!("server: {{host: 127.0.0.1}}\nprovider: {{}}\n'server': {value}\n"),
+    )
+    .unwrap();
+    check_diagnostic(
+        gateway()
+            .args(["--config-source", "file", "--config"])
+            .arg(&path),
+        "(kind: parse) config, line 3, column 1: Repeated field.",
+        &[value],
+    );
+    std::fs::write(
+        &path,
+        format!(
+            "server: {{host: 127.0.0.1}}\nprovider: {{base_url: 'https://é', base_url: {value}}}\n"
+        ),
+    )
+    .unwrap();
+    check_diagnostic(
+        gateway()
+            .args(["--config-source", "file", "--config"])
+            .arg(&path),
+        "(kind: parse) config, line 2, column 35: Repeated field.",
+        &[value],
+    );
+}
+
+#[test]
+fn startup_duplicate_policy_field_points_to_the_repeated_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let value = "synthetic-duplicate-policy-value";
+    let path = directory.path().join("policy.yaml");
+    std::fs::write(
+        &path,
+        format!("profiles:\n  default:\n    min_confidence: 0.5\n    min_confidence: {value}\n"),
+    )
+    .unwrap();
+    check_diagnostic(
+        gateway().arg("--policy").arg(&path),
+        "(kind: invalid_policy) policy_file, line 4, column 5: Repeated field.",
+        &[value],
+    );
+}
+
+#[test]
 fn startup_validation_error_names_the_setting_and_reason_without_the_value() {
     let value = "synthetic-not-a-provider-url";
     check_diagnostic(
@@ -90,6 +140,69 @@ fn startup_cli_error_names_the_flag_and_reason_without_the_value() {
     check_diagnostic(
         gateway().args(["--port", value]),
         "(kind: invalid_value) --port: Expected a port number between 0 and 65535.",
+        &[value],
+    );
+}
+
+#[test]
+fn startup_cli_error_names_missing_required_maintenance_flags() {
+    check_diagnostic(
+        gateway().arg("maintain-token-store"),
+        "(kind: invalid_value) --inventory, --checkpoint: A required argument is missing. See --help.",
+        &[],
+    );
+}
+
+#[test]
+fn startup_cli_error_names_maintenance_and_commitment_flags() {
+    let value = "synthetic-maintenance-value";
+    for flag in [
+        "--batch-limit",
+        "--max-batches-per-context",
+        "--max-contexts",
+        "--max-attempts",
+        "--deadline-secs",
+    ] {
+        check_diagnostic(
+            gateway().args([
+                "maintain-token-store",
+                "--inventory",
+                "unused",
+                "--checkpoint",
+                "unused",
+                flag,
+                value,
+            ]),
+            &format!(
+                "(kind: invalid_value) {flag}: Invalid or missing argument value. See --help."
+            ),
+            &[value],
+        );
+    }
+    for (subcommand, flag) in [
+        ("maintain-token-store", "--inventory"),
+        ("maintain-token-store", "--checkpoint"),
+        ("token-store-commitment", "--output"),
+    ] {
+        check_diagnostic(
+            gateway().args([subcommand, flag]),
+            &format!(
+                "(kind: invalid_value) {flag}: Invalid or missing argument value. See --help."
+            ),
+            &[],
+        );
+    }
+    check_diagnostic(
+        gateway()
+            .args([
+                "maintain-token-store",
+                "--inventory",
+                "unused",
+                "--checkpoint",
+                "unused",
+            ])
+            .arg(format!("--restart-pass={value}")),
+        "(kind: invalid_value) --restart-pass: Invalid or missing argument value. See --help.",
         &[value],
     );
 }

@@ -89,8 +89,15 @@ pub enum PolicyError {
     UnknownProfile(String),
 
     /// The policy document could not be parsed.
-    #[error("could not parse policy YAML: {0}")]
-    Parse(#[source] serde_norway::Error),
+    #[error("could not parse policy YAML: {source}")]
+    Parse {
+        /// Underlying parser error.
+        source: serde_norway::Error,
+        /// One-based line and column, if available.
+        position: Option<(usize, usize)>,
+        /// Whether a field was repeated in the same mapping.
+        duplicate_field: bool,
+    },
 
     /// The policy document is structurally invalid.
     #[error("invalid policy: {field}: {message}")]
@@ -406,7 +413,15 @@ impl PolicySet {
 
     /// Parse a policy document from YAML, filling in profile names and validating.
     pub fn from_yaml(yaml: &str) -> Result<Self, PolicyError> {
-        let mut set: PolicySet = serde_norway::from_str(yaml).map_err(PolicyError::Parse)?;
+        let mut set: PolicySet = serde_norway::from_str(yaml).map_err(|source| {
+            let (position, duplicate_field) =
+                crate::config::yaml_diagnostic::position(yaml, &source, &source.to_string());
+            PolicyError::Parse {
+                source,
+                position,
+                duplicate_field,
+            }
+        })?;
         set.normalize()?;
         Ok(set)
     }

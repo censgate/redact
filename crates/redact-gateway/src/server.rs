@@ -477,7 +477,7 @@ pub fn reload_config(handle: &ConfigHandle) -> Result<Arc<ResolvedConfig>> {
             let effective = current.effective_for_reload(next);
             if let Err(err) = effective.validate() {
                 warn!(
-                    error = %err,
+                    error = %err.startup_diagnostic(),
                     "effective reloaded configuration failed validation; keeping the last good configuration"
                 );
                 if let Some(span) = &span {
@@ -501,7 +501,7 @@ pub fn reload_config(handle: &ConfigHandle) -> Result<Arc<ResolvedConfig>> {
             Ok(handle.load())
         }
         Err(err) => {
-            warn!(error = %err, "configuration reload failed; keeping the last good configuration");
+            warn!(error = %err.startup_diagnostic(), "configuration reload failed; keeping the last good configuration");
             if let Some(span) = &span {
                 crate::telemetry::spans::finish_config_reload(span, "failed", Some("config_error"));
             }
