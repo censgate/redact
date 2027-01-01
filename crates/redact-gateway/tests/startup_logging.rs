@@ -105,6 +105,25 @@ fn startup_duplicate_policy_field_points_to_the_repeated_key() {
 }
 
 #[test]
+fn startup_duplicate_yaml_field_handles_wide_flow_mappings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    let padding = "é".repeat(65_536);
+    let value = "synthetic-wide-mapping-value";
+    let yaml = format!("{{server: {{host: '{padding}'}}, provider: {{base_url: 'http://127.0.0.1', base_url: {value}}}}}");
+    std::fs::write(&path, &yaml).unwrap();
+    let offset = yaml.rfind("base_url").unwrap();
+    let column = yaml[..offset].chars().count() + 1;
+    check_diagnostic(
+        gateway()
+            .args(["--config-source", "file", "--config"])
+            .arg(&path),
+        &format!("(kind: parse) config, line 1, column {column}: Repeated field."),
+        &[value],
+    );
+}
+
+#[test]
 fn startup_validation_error_names_the_setting_and_reason_without_the_value() {
     let value = "synthetic-not-a-provider-url";
     check_diagnostic(

@@ -22,9 +22,9 @@ pub(crate) fn position(
         .and_then(|(_, tail)| tail.split_once('`'))
         .filter(|(_, suffix)| suffix.is_empty() || suffix.starts_with(" at line "));
     if let Some((field, _)) = duplicate {
-        let position = error.location().and_then(|location| {
-            duplicate_position(yaml, field, location.line(), location.column())
-        });
+        let position = error
+            .location()
+            .and_then(|location| duplicate_position(yaml, field, &location));
         (position, true)
     } else {
         (
@@ -40,12 +40,11 @@ pub(crate) fn position(
 fn duplicate_position(
     yaml: &str,
     field: &str,
-    line: usize,
-    column: usize,
+    location: &serde_norway::Location,
 ) -> Option<(usize, usize)> {
-    let tail = yaml.splitn(line, '\n').nth(line - 1)?;
-    let (offset, _) = tail.char_indices().nth(column - 1)?;
-    let mapping = format!("{:width$}{}", "", &tail[offset..], width = column - 1);
+    let tail = yaml.get(location.index()..)?;
+    let mut mapping = " ".repeat(location.column() - 1);
+    mapping.push_str(tail);
     let error = serde_norway::Deserializer::from_str(&mapping)
         .deserialize_map(RepeatedField(field))
         .err()?;
@@ -53,7 +52,7 @@ fn duplicate_position(
     if !error.to_string().contains(REPEATED) {
         return None;
     }
-    Some((line + position.line() - 1, position.column()))
+    Some((location.line() + position.line() - 1, position.column()))
 }
 
 struct RepeatedField<'a>(&'a str);

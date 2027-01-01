@@ -37,6 +37,14 @@ async fn collect_until(
     .expect("gateway did not export the expected log event")
 }
 
+fn reload(child: &Child) {
+    assert!(Command::new("kill")
+        .args(["-HUP", &child.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+}
+
 #[tokio::test]
 async fn sighup_reload_reports_a_safe_diagnostic_without_the_secret_or_path() {
     let directory = tempfile::tempdir().unwrap();
@@ -76,24 +84,42 @@ async fn sighup_reload_reports_a_safe_diagnostic_without_the_secret_or_path() {
     collect_until(&mut logs, |body| body.contains("redact-gateway listening")).await;
     let secret = "synthetic-reload-secret-not-a-real-key";
     std::fs::write(&config, format!("auth:\n  mode: {secret}\n")).unwrap();
-    assert!(Command::new("kill")
-        .args(["-HUP", &child.0.id().to_string()])
-        .status()
-        .unwrap()
-        .success());
-    let logs = collect_until(&mut logs, |body| {
+    reload(&child.0);
+    let diagnostics = collect_until(&mut logs, |body| {
         body.matches("configuration reload failed").count() >= 2
     })
     .await;
-    assert!(!logs.contains(secret), "reload logged the planted value");
     assert!(
-        !logs.contains(path_marker),
+        !diagnostics.contains(secret),
+        "reload logged the planted value"
+    );
+    assert!(
+        !diagnostics.contains(path_marker),
         "reload logged the configuration path"
     );
     assert_eq!(
-        logs.matches("(kind: parse) config, line 2, column 9: Invalid YAML syntax or field value.")
+        diagnostics
+            .matches("(kind: parse) config, line 2, column 9: Invalid YAML syntax or field value.")
             .count(),
         2
     );
+
+    let padding = "x".repeat(65_536);
+    let yaml = format!("{{server: {{host: '{padding}'}}, provider: {{base_url: 'http://127.0.0.1', base_url: {secret}}}}}");
+    let column = yaml.rfind("base_url").unwrap() + 1;
+    let expected = format!("(kind: parse) config, line 1, column {column}: Repeated field.");
+    std::fs::write(&config, yaml).unwrap();
+    reload(&child.0);
+    let diagnostics = collect_until(&mut logs, |body| {
+        body.matches("configuration reload failed").count() >= 2
+    })
+    .await;
+    assert_eq!(diagnostics.matches(&expected).count(), 2);
+    assert!(!diagnostics.contains(secret));
+    assert!(!diagnostics.contains(path_marker));
+
+    std::fs::write(&config, "server:\n  host: 127.0.0.1\n  port: 0\n").unwrap();
+    reload(&child.0);
+    collect_until(&mut logs, |body| body.contains("configuration reloaded")).await;
     assert!(child.0.try_wait().unwrap().is_none());
 }
