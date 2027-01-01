@@ -26,8 +26,77 @@ pub fn validate_entity(entity_type: &EntityType, value: &str) -> f32 {
         EntityType::Isbn => validate_isbn(value),
         EntityType::IpAddress => validate_ip_address(value),
         EntityType::HttpBasicAuth => validate_http_basic_auth(value),
+        EntityType::DatabaseConnectionString => validate_database_url(value),
         _ => 1.0, // No validation available
     }
+}
+
+/// Reject a database link whose password is a variable or a placeholder, as in
+/// `postgres://app:${DB_PASSWORD}@db/app`.
+///
+/// Returns 1.0 whenever the link may hold a password: also a default inside
+/// the variable, one in the query, and a well-known one such as `postgres`.
+pub fn validate_database_url(value: &str) -> f32 {
+    let Some((_, rest)) = value.split_once("://") else {
+        return 1.0;
+    };
+    let (credentials, place) = match rest.split_once('@') {
+        // A second `@` may belong to the password.
+        Some((_, place)) if place.contains('@') => return 1.0,
+        Some(parts) => parts,
+        None => return 1.0,
+    };
+    let Some((_, password)) = credentials.split_once(':') else {
+        return 1.0;
+    };
+    let query = place
+        .split_once('?')
+        .map_or_else(String::new, |(_, query)| query.to_ascii_lowercase());
+    let more = ["pass", "pwd", "secret", "token", "key"]
+        .iter()
+        .any(|name| query.contains(name));
+    if is_placeholder(password) && !more {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+/// Whether the whole of `password` names a secret instead of being one.
+fn is_placeholder(password: &str) -> bool {
+    let named = |open: &str, close: &str| {
+        password
+            .strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+            .is_some_and(is_name)
+    };
+    let all = |mark: char| password.chars().count() >= 3 && password.chars().all(|c| c == mark);
+    // `$Ecret1` is a likely password, `$DB_PASSWORD` is not.
+    let shell = password.strip_prefix('$').is_some_and(|name| {
+        is_name(name) && !name.chars().any(|c| c.is_ascii_lowercase()) && name.len() >= 3
+    });
+    let capitals = password.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        && password
+            .split('_')
+            .any(|word| matches!(word, "PASSWORD" | "PASSWD" | "PASS" | "PWD"));
+    shell
+        || capitals
+        || named("${", "}")
+        || named("{{", "}}")
+        || named("{", "}")
+        || named("<", ">")
+        || named("%", "%")
+        || named("%(", ")s")
+        || matches!(password, "%s" | "%v" | "{}" | "…")
+        || ['*', 'x', 'X', '.', '•'].into_iter().any(all)
+}
+
+/// A variable's name, such as `DB_PASSWORD`, `env.DB_PASSWORD` or `your-password`.
+fn is_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// Decode-validate an HTTP Basic credential token (the value after `Basic `).
@@ -479,6 +548,56 @@ pub fn validate_ip_address(value: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_link_without_a_password_is_no_secret() {
+        for password in [
+            "${DB_PASSWORD}",
+            "$DB_PASSWORD",
+            "${env.DB_PASSWORD}",
+            "{{db-password}}",
+            "{password}",
+            "<password>",
+            "<your-password>",
+            "%DB_PASSWORD%",
+            "%(password)s",
+            "%s",
+            "{}",
+            "***",
+            "xxxx",
+            "...",
+            "PASSWORD",
+            "DB_PASSWORD",
+            "YOUR_PASSWORD",
+        ] {
+            let link = format!("postgres://app:{password}@db.internal:5432/app");
+            assert!(validate_database_url(&link) < 0.1, "{link}");
+            let link = format!("{link}?sslmode=disable");
+            assert!(validate_database_url(&link) < 0.1, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_database_link_that_may_hold_a_password_is_one() {
+        for link in [
+            "postgres://app:hunter2@localhost/app",
+            "postgres://postgres:postgres@localhost/app",
+            "postgres://app:password@db/app",
+            "postgres://app:changeme@db/app",
+            "postgres://app:${DB_PASSWORD:-hunter2}@db/app",
+            "postgres://app:${DB_PASSWORD}hunter2@db/app",
+            "postgres://app:$ecret1@db/app",
+            "postgres://app:{a!b}@db/app",
+            "postgres://app:xxxy@db/app",
+            "postgres://app:COMPASS7@db/app",
+            "postgres://app:$DB_PASSWORD@hunter2@db/app",
+            "postgres://app:$DB_PASSWORD@db/app?sslpassword=hunter2",
+            "redis://${DB_USER}:hunter2@db",
+            "postgres://app:COMPASS@db/app",
+        ] {
+            assert!(validate_database_url(link) > 0.9, "{link}");
+        }
+    }
 
     #[test]
     fn test_luhn_valid_cards() {

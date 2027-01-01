@@ -299,7 +299,7 @@ when you point `ENV` at `/app/patterns`.
 A pack is a YAML document with a `patterns:` list. Required per rule:
 `id` and `regex`. Optional: `name`, `entity_type`, `confidence`
 (default 0.5), `enabled` (default true), `description`, `examples`,
-`replacement`, `value_group`, `entropy`.
+`replacement`, `value_group`, `require_digit`, `entropy`.
 
 ```yaml
 version: "1.0"
@@ -317,9 +317,13 @@ patterns:
 expose capture group 1 (the value) and go through
 `evaluate_generic_candidate` — they cannot score a bare value and skip
 the keyword / denylist / exclusion checks. Other rules keep the full
-match unless they set `value_group`.
+match unless they set `value_group`. `require_digit: true` drops a match without
+a digit, for shapes that a plain word has too.
 
-### Opt-in long-tail pack
+### Opt-in packs
+
+`patterns/optional/infrastructure-v1.yaml` holds credentials of messaging, secret
+stores, clouds and webhooks. Load it the same way as the one below.
 
 `patterns/optional/providers-v1.yaml` holds prefixed provider tokens
 that are not compiled into `redact-core` (gitleaks MIT, pinned commit).

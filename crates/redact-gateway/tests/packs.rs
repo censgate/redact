@@ -368,3 +368,173 @@ fn optional_providers_v1_loads_explicitly_and_stays_off_the_tree_walk() {
         "tree walk must not load providers-v1: {walked_hits:?}"
     );
 }
+
+/// Made-up credentials, put together here so that no scanner takes this file for
+/// a leak: what the pack calls each, the part that has to go, and its text.
+fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
+    let letters = |n: usize| {
+        "aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0z"
+            .chars()
+            .cycle()
+            .take(n)
+            .collect::<String>()
+    };
+    let hex = |n: usize| {
+        "0a1b2c3d4e5f6789"
+            .chars()
+            .cycle()
+            .take(n)
+            .collect::<String>()
+    };
+    let guid = format!("{}-{}-{}-{}-{}", hex(8), hex(4), hex(4), hex(4), hex(12));
+    let whole = |kind, secret: String| (kind, secret.clone(), format!("value: {secret}\n"));
+    let seed: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        .chars()
+        .cycle()
+        .take(56)
+        .collect();
+    let signature = format!("{}%3D", letters(43));
+    vec![
+        whole("NATS_SEED", format!("SU{seed}")),
+        whole("NATS_SEED", format!("SA{seed}")),
+        (
+            "NATS_SEED",
+            format!("SU{seed}"),
+            format!("-----BEGIN USER NKEY SEED-----\nSU{seed}\n------END USER NKEY SEED------\n"),
+        ),
+        whole("HASHICORP_VAULT_TOKEN", format!("s.{}", letters(24))),
+        (
+            "HASHICORP_VAULT_TOKEN",
+            format!("s.{}", "aBcDeFgH".repeat(3)),
+            format!("VAULT_TOKEN=s.{}\n", "aBcDeFgH".repeat(3)),
+        ),
+        (
+            "HASHICORP_VAULT_TOKEN",
+            format!("s.{}", letters(24)),
+            format!("The token is s.{}.", letters(24)),
+        ),
+        whole("CLOUDFLARE_API_TOKEN", format!("cfut_{}", letters(48))),
+        whole("CLOUDFLARE_API_TOKEN", format!("cfat_{}", letters(48))),
+        whole("CLOUDFLARE_API_TOKEN", format!("cfk_{}", letters(48))),
+        whole("CLOUDFLARE_API_TOKEN", format!("cfast_{}", letters(48))),
+        whole("CLOUDFLARE_API_TOKEN", format!("cfoat_{}", letters(43))),
+        (
+            "CLOUDFLARE_TUNNEL_TOKEN",
+            format!("eyJhIjoi{}==", letters(170)),
+            format!("cloudflared tunnel run --token eyJhIjoi{}==\n", letters(170)),
+        ),
+        whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}", letters(32))),
+        whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}/+=", letters(41))),
+        whole("AZURE_ACCESS_KEY", format!("{}+ASt{}A==", letters(76), letters(5))),
+        whole("AZURE_ACCESS_KEY", format!("{}ACDb{}Q==", letters(76), letters(5))),
+        (
+            "AZURE_ACCESS_KEY",
+            format!("{}==", letters(86)),
+            format!("DefaultEndpointsProtocol=https;AccountName=a;AccountKey={}==;EndpointSuffix=x\n", letters(86)),
+        ),
+        (
+            "AZURE_ACCESS_KEY",
+            format!("{}+ASbA{}=", letters(33), letters(5)),
+            format!("SharedAccessKeyName=root;SharedAccessKey={}+ASbA{}=\n", letters(33), letters(5)),
+        ),
+        whole("AZURE_ACCESS_KEY", format!("{}+ACRA{}", letters(42), letters(5))),
+        whole("AZURE_ACCESS_KEY", format!("{}AzFu{}A==", letters(44), letters(5))),
+        whole(
+            "AZURE_ACCESS_KEY",
+            format!("{}JQQJ99BAACAAAAAAAAAAAAABACOG{}", letters(52), letters(4)),
+        ),
+        (
+            "AZURE_SAS_SIGNATURE",
+            signature.clone(),
+            format!("[file](https://example.blob.core.windows.net/a/b.pdf?sv=2024-01-01&sp=r&sig={signature})"),
+        ),
+        (
+            "AZURE_SAS_SIGNATURE",
+            signature.clone(),
+            format!("https://example.blob.core.windows.net/a/b.pdf?sig={signature}&se=2030-01-01"),
+        ),
+        whole(
+            "TEAMS_WEBHOOK",
+            format!("https://example.webhook.office.com/webhookb2/{guid}@{guid}/IncomingWebhook/{}/{guid}", hex(32)),
+        ),
+        whole(
+            "DISCORD_WEBHOOK",
+            format!("https://discord.com/api/webhooks/{}/{}", "1234567890".repeat(2), letters(68)),
+        ),
+    ]
+}
+
+fn infrastructure_pack() -> redact_gateway::packs::PackRecognizer {
+    let pack = repo_patterns_dir().join("optional/infrastructure-v1.yaml");
+    let (recognizer, report) = load_packs(&[pack]).expect("explicit optional pack");
+    assert_eq!(report.errors, Vec::<String>::new());
+    recognizer.expect("infrastructure-v1 should compile")
+}
+
+#[test]
+fn infrastructure_credentials_are_found_whole() {
+    let pack = infrastructure_pack();
+    for (kind, secret, text) in infrastructure_samples() {
+        for text in [
+            text.clone(),
+            format!("| a | {secret} |\n"),
+            format!("`{secret}`"),
+            format!("{{\"value\": \"{secret}\"}}"),
+        ] {
+            // A signature or a bare key is only one in its place.
+            if !text.contains("sig=") && kind == "AZURE_SAS_SIGNATURE"
+                || !text.contains("AccountKey")
+                    && secret.len() == 88
+                    && !secret.contains("ASt")
+                    && !secret.contains("ACDb")
+                || !text.contains("TOKEN")
+                    && kind == "HASHICORP_VAULT_TOKEN"
+                    && !secret.contains(|c: char| c.is_ascii_digit())
+            {
+                continue;
+            }
+            let start = text.find(&secret).expect("the sample holds its secret");
+            let hits = pack.analyze(&text, "en").expect("analyze");
+            assert!(
+                hits.iter().any(|hit| hit.entity_type.as_str() == kind
+                    && hit.start <= start
+                    && hit.end >= start + secret.len()),
+                "{kind} in {text:?}: {hits:?}"
+            );
+            assert!(
+                hits.iter()
+                    .all(|hit| hit.start >= start && hit.end <= start + secret.len()),
+                "{kind} takes more than itself in {text:?}: {hits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_only_looks_like_an_infrastructure_credential_stays() {
+    let pack = infrastructure_pack();
+    let digest = "0a1b2c3d4e5f67890a1b2c3d4e5f67890a1b2c3d4e5f67890a1b2c3d4e5f6789";
+    for text in [
+        // A method call of 24 letters, also with a digit, and a longer name.
+        "s.handleAuthenticationFlow()".to_string(),
+        "s.handleAuthenticationFlow".to_string(),
+        "s.handleAuthenticationFl2w()".to_string(),
+        "s.handleAuthenticationFl2w.next".to_string(),
+        "props.handleAuthenticationFl2w".to_string(),
+        "s.handleAuthentication2FlowNow".to_string(),
+        // Public keys, digests and hashes.
+        format!("U{}", "ABCDEFG2".repeat(7)),
+        format!("sha256:{digest}"),
+        "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==".to_string(),
+        "h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_string(),
+        // Names and placeholders.
+        "whsec_your_secret_here".to_string(),
+        "cfut_<your-token>".to_string(),
+        "AccountKey=<key>;".to_string(),
+        "https://example.blob.core.windows.net/a?sig=${SAS_SIGNATURE}".to_string(),
+        "https://discord.com/api/webhooks/123/abc".to_string(),
+    ] {
+        let hits = pack.analyze(&text, "en").expect("analyze");
+        assert!(hits.is_empty(), "{text:?}: {hits:?}");
+    }
+}

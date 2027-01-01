@@ -13,12 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command line program, as the gateway does. Their types work with `--entities`,
   `--disable` and `list-entities`. Unlike the gateway, it stops if a pack can't be
   used in full, because a check that lacks a rule looks like one that found nothing.
+- Optional pack `patterns/optional/infrastructure-v1.yaml`: NATS seeds, Vault and
+  OpenBao tokens without the `hv` prefix, Cloudflare API, Access and tunnel tokens,
+  webhook signing secrets, Azure keys and signed links, Teams and Discord webhooks.
+- Pack rules can set `require_digit: true`, for shapes that a plain word has too.
 
 ### Changed
 
 - The pack loader moved from `redact-gateway` to `redact-core`, behind the feature
   `packs`, which is off by default. `redact_gateway::packs` still works.
 - `redact-cli` no longer depends on `redact-ner`, which it never used.
+- A database link whose password is a variable or a placeholder, such as
+  `postgres://app:${DB_PASSWORD}@db/app`, is no longer a `DATABASE_CONNECTION_STRING`.
+  It still is one when a default inside the variable or the query may hold a secret.
 
 ## [0.14.1] - 2026-12-31
 

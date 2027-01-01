@@ -21,6 +21,7 @@ Named prefixed types (GitHub, Stripe, `hf_`, …) always win over `GENERIC_SECRE
 | `SECRET_PATTERNS` in `redact-core` | Length-closed, high-precision prefixes (`ghp_`, `AKIA`, `hf_`, …) plus decode-validated `HTTP_BASIC_AUTH` | Yes (CLI, WASM, gateway) |
 | `GENERIC_SECRET` | Assignment-like positions only, entropy-gated | Yes; independently disableable |
 | `patterns/optional/providers-v1.yaml` | Long-tail prefixes (Shopify, Postman, …) adapted from [gitleaks](https://github.com/gitleaks/gitleaks) (`config/gitleaks.toml` @ `09242ce9c8a60d9b051fc2d166f9e849b88c7ac0`, MIT) | **No.** Not on the Docker path. Not `include_str!` into WASM. |
+| `patterns/optional/infrastructure-v1.yaml` | Messaging, secret stores, clouds and webhooks (NATS, OpenBao, Cloudflare, Azure, …), from the providers' documentation and [security-utilities](https://github.com/microsoft/security-utilities) (MIT) | **No.** As above. |
 
 Gateway images set `CENSGATE_PATTERN_PACKS=/app/patterns/compliance:/app/patterns/pii`. The loader skips directories named `optional/` and `quarantine/` even if `ENV` points at `/app/patterns`. Noisy `patterns/security/credentials.yaml` rules stay `enabled: false` as a safety net.
 
@@ -112,7 +113,7 @@ nothing of either behind. A piece has no `text`.
 
 In addition to the Phase 1 prefixes: `HUGGINGFACE_TOKEN`, `DATABRICKS_TOKEN`, `DIGITALOCEAN_TOKEN`, `NOTION_API_KEY`, `PERPLEXITY_API_KEY`, `HTTP_BASIC_AUTH` (hand-rolled base64 decode, canonical padding including unused bits, `user:password` both non-empty). GitLab keeps `glpat-` length 20 and adds gitleaks-closed routable / `glcbt-` / `glagent-` / `gloas-` / `gldt-` / `glft-` / `glptt-` shapes. AWS Bedrock (`ABSK…` and the short-lived `bedrock-api-key-YmVk…` literal) is an `AWS_ACCESS_KEY` alternation. Trailing `=` uses a delimiter class rather than `\\b`.
 
-Not compiled-in (pack or later): Azure AD `Q~` infix, GCP SA JSON, Teams webhooks, Discord, Datadog, Azure storage, Cloudflare global, generic-api-key, live API checks.
+Not compiled-in (pack or later): Azure AD `Q~` infix, Azure keys, Teams and Discord webhooks (these are in the optional packs), GCP SA JSON, Datadog, Cloudflare global, generic-api-key, live API checks.
 
 ## Precision corpora (measured)
 

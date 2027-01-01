@@ -144,6 +144,10 @@ pub struct PatternDefinition {
     /// (MAC, IBAN, phone area codes).
     #[serde(default)]
     pub value_group: Option<usize>,
+    /// Keep only matches with a digit in them. For shapes that a plain word
+    /// has too, because the pattern language has no look-ahead.
+    #[serde(default)]
+    pub require_digit: bool,
 }
 
 /// Resolve the [`EntityType`] for a pattern definition.
@@ -479,6 +483,7 @@ fn compile_pack_patterns(
                     confidence: pattern.confidence.clamp(0.0, 1.0),
                     entropy_generic,
                     value_group: pattern.value_group,
+                    require_digit: pattern.require_digit,
                 });
                 report.patterns_loaded += 1;
             }
@@ -508,6 +513,7 @@ struct CompiledPattern {
     confidence: f32,
     entropy_generic: bool,
     value_group: Option<usize>,
+    require_digit: bool,
 }
 
 impl fmt::Debug for CompiledPattern {
@@ -520,6 +526,7 @@ impl fmt::Debug for CompiledPattern {
             .field("confidence", &self.confidence)
             .field("entropy_generic", &self.entropy_generic)
             .field("value_group", &self.value_group)
+            .field("require_digit", &self.require_digit)
             .finish()
     }
 }
@@ -632,6 +639,11 @@ impl Recognizer for PackRecognizer {
                 .chain(relaxed.then_some((Some(&edges), &mut supplemental)))
             {
                 for matched in pattern.regex.matches(text, group, false, search_edges) {
+                    if pattern.require_digit
+                        && !matched.as_str().bytes().any(|b| b.is_ascii_digit())
+                    {
+                        continue;
+                    }
                     let score = if pattern.entropy_generic {
                         let lhs = lhs_from_prefix(&text[..matched.start()]);
                         let surrounding_start =
@@ -806,6 +818,7 @@ patterns:
             enabled: true,
             entropy: None,
             value_group: None,
+            require_digit: false,
         };
         assert_eq!(entity_type_for_pattern(&def), EntityType::CreditCard);
     }
@@ -825,6 +838,7 @@ patterns:
             enabled: true,
             entropy: None,
             value_group: None,
+            require_digit: false,
         };
         assert_eq!(entity_type_for_pattern(&email), EntityType::EmailAddress);
 
@@ -841,6 +855,7 @@ patterns:
             enabled: true,
             entropy: None,
             value_group: None,
+            require_digit: false,
         };
         assert_eq!(entity_type_for_pattern(&aws), EntityType::AwsAccessKey);
 
@@ -857,6 +872,7 @@ patterns:
             enabled: true,
             entropy: None,
             value_group: None,
+            require_digit: false,
         };
         assert_eq!(entity_type_for_pattern(&nino), EntityType::UkNino);
 
@@ -873,6 +889,7 @@ patterns:
             enabled: true,
             entropy: None,
             value_group: None,
+            require_digit: false,
         };
         assert_ne!(
             entity_type_for_pattern(&generic),
@@ -1085,6 +1102,7 @@ patterns:
             confidence: 0.7,
             entropy_generic: true,
             value_group: None,
+            require_digit: false,
         }];
         let recognizer = PackRecognizer::from_compiled(vec!["providers".into()], compiled);
         let body = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
