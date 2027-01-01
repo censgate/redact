@@ -715,4 +715,65 @@ mod oidc_tests {
         );
         auth.authenticate(&bearer_headers(&token)).await.unwrap();
     }
+
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn oidc_auth_trace_omits_subject_and_tenant() {
+        use tracing::instrument::WithSubscriber;
+
+        let seed = [9u8; 32];
+        let mock = spawn_mock_issuer(vec![ed25519_jwk(seed, "test-key-1")]).await;
+        let mut settings = oidc_settings(&mock.issuer());
+        settings.required_scopes.clear();
+        let auth = OidcAuthenticator::new(&settings).unwrap();
+
+        let subject = "usr_01example00000000000000";
+        let tenant = "ten_example_one";
+        let mut claims = tenant_claims(&mock.issuer(), tenant);
+        claims.sub = subject.to_string();
+        let token = mint_eddsa(seed, "test-key-1", &claims);
+
+        let buffer = LogBuffer::default();
+        let captured = buffer.0.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || buffer.clone())
+            .finish();
+
+        let ctx = auth
+            .authenticate(&bearer_headers(&token))
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+        assert_eq!(ctx.subject.as_deref(), Some(subject));
+        assert_eq!(ctx.tenant, tenant);
+
+        let output = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert!(
+            output.contains("oidc authentication succeeded"),
+            "expected auth debug event, got: {output}"
+        );
+        assert!(
+            !output.contains(subject),
+            "subject leaked into logs: {output}"
+        );
+        assert!(
+            !output.contains(tenant),
+            "tenant leaked into logs: {output}"
+        );
+    }
 }
