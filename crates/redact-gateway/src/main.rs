@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand};
 use redact_gateway::config::{env as config_env, ConfigError, ConfigSourceKind, ResolvedConfig};
 #[cfg(unix)]
@@ -185,21 +186,53 @@ impl Cli {
     }
 }
 
+fn exit_cli_error(error: clap::Error) -> ! {
+    let kind = error.kind();
+    if matches!(kind, ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        error.exit();
+    }
+
+    let field = match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(argument)) => match argument.split_ascii_whitespace().next() {
+            Some("--config") => "--config",
+            Some("--config-source") => "--config-source",
+            Some("--host") => "--host",
+            Some("--port") => "--port",
+            Some("--provider-base-url") => "--provider-base-url",
+            Some("--provider-api-key") => "--provider-api-key",
+            Some("--profile") => "--profile",
+            Some("--policy") => "--policy",
+            Some("--pattern-pack") => "--pattern-pack",
+            _ => "command line",
+        },
+        _ => "command line",
+    };
+    let message = match (kind, field) {
+        (ErrorKind::ValueValidation, "--config-source") => "Expected env, file or layered.",
+        (ErrorKind::ValueValidation, "--port") => "Expected a port number between 0 and 65535.",
+        (ErrorKind::MissingRequiredArgument, _) => "A required argument is missing. See --help.",
+        (ErrorKind::UnknownArgument, _) => "Unrecognized argument. See --help.",
+        (ErrorKind::InvalidSubcommand, _) => "Unrecognized subcommand. See --help.",
+        _ => "Invalid or missing argument value. See --help.",
+    };
+    eprintln!("error: could not resolve configuration (kind: invalid_value) {field}: {message}");
+    std::process::exit(error.exit_code());
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => exit_cli_error(error),
+    };
     let config = match cli.resolve() {
         Ok(config) => config,
         Err(err) => {
             // Telemetry is not up yet, so report the failure plainly.
-            let kind = match err {
-                ConfigError::InvalidValue { .. } => "invalid_value",
-                ConfigError::Io { .. } => "io",
-                ConfigError::Parse { .. } => "parse",
-                ConfigError::Invalid(_) => "invalid_configuration",
-                ConfigError::Policy(_) => "invalid_policy",
-            };
-            eprintln!("error: could not resolve configuration (kind: {kind})");
+            eprintln!(
+                "error: could not resolve configuration {}",
+                err.startup_diagnostic()
+            );
             std::process::exit(2);
         }
     };

@@ -88,9 +88,18 @@ pub enum PolicyError {
     #[error("unknown policy profile `{0}`")]
     UnknownProfile(String),
 
+    /// The policy document could not be parsed.
+    #[error("could not parse policy YAML: {0}")]
+    Parse(#[source] serde_norway::Error),
+
     /// The policy document is structurally invalid.
-    #[error("invalid policy: {0}")]
-    Invalid(String),
+    #[error("invalid policy: {field}: {message}")]
+    Invalid {
+        /// Fixed name of the invalid policy setting.
+        field: &'static str,
+        /// Fixed reason for the failure.
+        message: &'static str,
+    },
 }
 
 /// Per-entity override within a profile.
@@ -329,33 +338,33 @@ impl Profile {
     /// Validate ranges and rule combinations.
     pub fn validate(&self) -> Result<(), PolicyError> {
         if !(0.0..=1.0).contains(&self.min_confidence) {
-            return Err(PolicyError::Invalid(format!(
-                "profile `{}` min_confidence must be between 0.0 and 1.0",
-                self.name
-            )));
+            return Err(PolicyError::Invalid {
+                field: "policy.profiles.min_confidence",
+                message: "Must be between 0 and 1.",
+            });
         }
-        for (entity, rule) in &self.entities {
+        for rule in self.entities.values() {
             if let Some(conf) = rule.min_confidence {
                 if !(0.0..=1.0).contains(&conf) {
-                    return Err(PolicyError::Invalid(format!(
-                        "profile `{}` entity `{entity}` min_confidence must be between 0.0 and 1.0",
-                        self.name
-                    )));
+                    return Err(PolicyError::Invalid {
+                        field: "policy.profiles.entities.min_confidence",
+                        message: "Must be between 0 and 1.",
+                    });
                 }
             }
             if rule.replacement.is_some() && rule.action != EntityAction::Replace {
-                return Err(PolicyError::Invalid(format!(
-                    "profile `{}` entity `{entity}` sets a replacement but its action is `{}`",
-                    self.name, rule.action
-                )));
+                return Err(PolicyError::Invalid {
+                    field: "policy.profiles.entities.replacement",
+                    message: "Requires the replace action.",
+                });
             }
         }
         if !self.packs.is_empty() {
-            return Err(PolicyError::Invalid(format!(
-                "profile `{}` sets packs: {:?}, but per-profile pack filtering is not supported yet; \
-                 leave packs empty (all loaded packs apply) or omit the field",
-                self.name, self.packs
-            )));
+            return Err(PolicyError::Invalid {
+                field: "policy.profiles.packs",
+                message:
+                    "Per-profile pack filtering is unsupported; omit this field or leave it empty.",
+            });
         }
         Ok(())
     }
@@ -397,8 +406,7 @@ impl PolicySet {
 
     /// Parse a policy document from YAML, filling in profile names and validating.
     pub fn from_yaml(yaml: &str) -> Result<Self, PolicyError> {
-        let mut set: PolicySet = serde_norway::from_str(yaml)
-            .map_err(|e| PolicyError::Invalid(format!("could not parse policy YAML: {e}")))?;
+        let mut set: PolicySet = serde_norway::from_str(yaml).map_err(PolicyError::Parse)?;
         set.normalize()?;
         Ok(set)
     }
@@ -419,9 +427,10 @@ impl PolicySet {
         self.profiles = named;
 
         if self.profiles.is_empty() {
-            return Err(PolicyError::Invalid(
-                "policy defines no profiles".to_string(),
-            ));
+            return Err(PolicyError::Invalid {
+                field: "policy.profiles",
+                message: "At least one profile is required.",
+            });
         }
         if !self.profiles.contains_key(&self.default_profile) {
             return Err(PolicyError::UnknownProfile(self.default_profile.clone()));

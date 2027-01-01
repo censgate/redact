@@ -29,14 +29,16 @@ pub enum ConfigError {
     #[error("invalid value for {key}: {message}")]
     InvalidValue {
         /// Environment variable or YAML field.
-        key: String,
+        key: &'static str,
         /// What was wrong with it.
-        message: String,
+        message: &'static str,
     },
 
     /// A referenced file could not be read.
     #[error("could not read {path}: {source}")]
     Io {
+        /// Setting that specifies the file.
+        field: &'static str,
         /// Path that failed.
         path: String,
         /// Underlying error.
@@ -51,15 +53,78 @@ pub enum ConfigError {
         path: String,
         /// Parser message.
         message: String,
+        /// One-based line and column, if reported by the parser.
+        position: Option<(usize, usize)>,
     },
 
     /// The resulting configuration is not internally consistent.
-    #[error("invalid configuration: {0}")]
-    Invalid(String),
+    #[error("invalid configuration: {field}: {message}")]
+    Invalid {
+        /// Setting that failed validation.
+        field: &'static str,
+        /// Fixed reason for the failure.
+        message: &'static str,
+    },
 
     /// The policy embedded in or referenced by the configuration is invalid.
     #[error(transparent)]
     Policy(#[from] PolicyError),
+}
+
+impl ConfigError {
+    fn invalid(field: &'static str, message: &'static str) -> Self {
+        Self::Invalid { field, message }
+    }
+
+    /// Describe the startup failure without formatting input values or paths.
+    pub fn startup_diagnostic(&self) -> String {
+        let (kind, field, message, position) = match self {
+            Self::InvalidValue { key, message } => ("invalid_value", *key, *message, None),
+            Self::Io { field, source, .. } => {
+                let message = match source.kind() {
+                    std::io::ErrorKind::NotFound => "The file was not found.",
+                    std::io::ErrorKind::PermissionDenied => {
+                        "Permission to read the file was denied."
+                    }
+                    std::io::ErrorKind::InvalidData => "The file is not valid UTF-8.",
+                    _ => "The file could not be read.",
+                };
+                ("io", *field, message, None)
+            }
+            Self::Parse { position, .. } => (
+                "parse",
+                "config",
+                "Invalid YAML syntax or field value.",
+                *position,
+            ),
+            Self::Invalid { field, message } => ("invalid_configuration", *field, *message, None),
+            Self::Policy(error) => {
+                let (field, message, position) = match error {
+                    PolicyError::Parse(source) => (
+                        "policy_file",
+                        "Invalid YAML syntax or field value.",
+                        source
+                            .location()
+                            .map(|location| (location.line(), location.column())),
+                    ),
+                    PolicyError::UnknownAction(_) => {
+                        ("policy.profiles", "Unsupported action.", None)
+                    }
+                    PolicyError::UnknownProfile(_) => (
+                        "policy.default_profile",
+                        "The profile is not defined.",
+                        None,
+                    ),
+                    PolicyError::Invalid { field, message } => (*field, *message, None),
+                };
+                ("invalid_policy", field, message, position)
+            }
+        };
+        let position = position.map_or_else(String::new, |(line, column)| {
+            format!(", line {line}, column {column}")
+        });
+        format!("(kind: {kind}) {field}{position}: {message}")
+    }
 }
 
 /// Where configuration is read from.
@@ -93,9 +158,9 @@ impl std::str::FromStr for ConfigSourceKind {
             "env" | "environment" => Ok(Self::Env),
             "file" | "local" | "yaml" => Ok(Self::File),
             "layered" => Ok(Self::Layered),
-            other => Err(ConfigError::InvalidValue {
-                key: env::CONFIG_SOURCE.to_string(),
-                message: format!("expected env, file or layered, got `{other}`"),
+            _ => Err(ConfigError::InvalidValue {
+                key: env::CONFIG_SOURCE,
+                message: "Expected env, file or layered.",
             }),
         }
     }
@@ -128,9 +193,9 @@ impl std::str::FromStr for StreamMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "buffered" | "buffer" => Ok(Self::Buffered),
             "incremental" | "stream" => Ok(Self::Incremental),
-            other => Err(ConfigError::InvalidValue {
-                key: env::STREAM_MODE.to_string(),
-                message: format!("expected buffered or incremental, got `{other}`"),
+            _ => Err(ConfigError::InvalidValue {
+                key: env::STREAM_MODE,
+                message: "Expected buffered or incremental.",
             }),
         }
     }
@@ -171,9 +236,9 @@ impl std::str::FromStr for VaultBackend {
             "memory" | "inmemory" | "in_memory" => Ok(Self::Memory),
             "vault_kv2" | "vault" | "kv2" | "openbao" => Ok(Self::VaultKv2),
             "postgres" => Ok(Self::Postgres),
-            other => Err(ConfigError::InvalidValue {
-                key: env::VAULT_BACKEND.to_string(),
-                message: format!("expected off, memory, vault_kv2 or postgres, got `{other}`"),
+            _ => Err(ConfigError::InvalidValue {
+                key: env::VAULT_BACKEND,
+                message: "Expected off, memory, vault_kv2 or postgres.",
             }),
         }
     }
@@ -206,9 +271,9 @@ impl std::str::FromStr for VaultAuthMethod {
         match s.trim().to_ascii_lowercase().as_str() {
             "token" | "static" => Ok(Self::Token),
             "kubernetes" | "k8s" => Ok(Self::Kubernetes),
-            other => Err(ConfigError::InvalidValue {
-                key: env::VAULT_AUTH.to_string(),
-                message: format!("expected token or kubernetes, got `{other}`"),
+            _ => Err(ConfigError::InvalidValue {
+                key: env::VAULT_AUTH,
+                message: "Expected token or kubernetes.",
             }),
         }
     }
@@ -245,9 +310,9 @@ impl std::str::FromStr for AuthMode {
             "none" | "off" | "disabled" => Ok(Self::None),
             "api_key" | "apikey" | "key" => Ok(Self::ApiKey),
             "oidc" | "jwt" | "oauth2" => Ok(Self::Oidc),
-            other => Err(ConfigError::InvalidValue {
-                key: env::AUTH_MODE.to_string(),
-                message: format!("expected none, api_key or oidc, got `{other}`"),
+            _ => Err(ConfigError::InvalidValue {
+                key: env::AUTH_MODE,
+                message: "Expected none, api_key or oidc.",
             }),
         }
     }
@@ -292,9 +357,9 @@ impl std::str::FromStr for AuditExport {
             "file" => Ok(Self::File),
             "otlp" | "otel" => Ok(Self::Otlp),
             "ledger" => Ok(Self::Ledger),
-            other => Err(ConfigError::InvalidValue {
-                key: env::AUDIT_EXPORT.to_string(),
-                message: format!("expected off, stdout, file, otlp or ledger, got `{other}`"),
+            _ => Err(ConfigError::InvalidValue {
+                key: env::AUDIT_EXPORT,
+                message: "Expected off, stdout, file, otlp or ledger.",
             }),
         }
     }
@@ -341,9 +406,9 @@ impl std::str::FromStr for TraceLevel {
             "off" | "none" | "false" => Ok(Self::Off),
             "basic" | "on" | "true" => Ok(Self::Basic),
             "detailed" | "debug" | "verbose" => Ok(Self::Detailed),
-            other => Err(ConfigError::InvalidValue {
-                key: env::TRACE_OPERATIONS.to_string(),
-                message: format!("expected off, basic or detailed, got `{other}`"),
+            _ => Err(ConfigError::InvalidValue {
+                key: env::TRACE_OPERATIONS,
+                message: "Expected off, basic or detailed.",
             }),
         }
     }
@@ -650,9 +715,13 @@ impl LedgerSettings {
 
     pub(crate) fn address(&self) -> Result<LedgerAddress, ConfigError> {
         let invalid = || {
-            ConfigError::Invalid("ledger requires either tenants or tenants_from_token, a workload nkey_file and tls:// or mesh_mtls with nats://; only loopback permits unauthenticated development".into())
+            ConfigError::invalid(
+                "audit.ledger",
+                "The broker URL, TLS settings, tenant selection or workload key is invalid.",
+            )
         };
-        let addr = reqwest::Url::parse(&self.url).map_err(|_| invalid())?;
+        let addr = reqwest::Url::parse(&self.url)
+            .map_err(|_| ConfigError::invalid("audit.ledger.url", "Expected a broker URL."))?;
         let host = addr
             .host_str()
             .ok_or_else(invalid)?
@@ -813,17 +882,18 @@ impl ResolvedConfig {
     /// Reject combinations that would silently weaken protection.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.provider.base_url.trim().is_empty() {
-            return Err(ConfigError::Invalid(
-                "provider base URL must not be empty".to_string(),
+            return Err(ConfigError::invalid(
+                "provider.base_url",
+                "The URL is missing.",
             ));
         }
         if !self.provider.base_url.starts_with("http://")
             && !self.provider.base_url.starts_with("https://")
         {
-            return Err(ConfigError::Invalid(format!(
-                "provider base URL must start with http:// or https://, got `{}`",
-                self.provider.base_url
-            )));
+            return Err(ConfigError::invalid(
+                "provider.base_url",
+                "The URL must start with http:// or https://.",
+            ));
         }
         if !self.auth.tenant_key_files.is_empty() {
             if self.auth.mode != AuthMode::ApiKey
@@ -835,16 +905,21 @@ impl ResolvedConfig {
                     .keys()
                     .eq(self.audit.ledger.tenants.iter())
             {
-                return Err(ConfigError::Invalid("tenant_key_files requires api_key mode, no shared keys and matching JetStream tenants".into()));
+                return Err(ConfigError::invalid(
+                    "auth.tenant_key_files",
+                    "Requires api_key mode, no shared keys, and matching ledger tenants.",
+                ));
             }
         } else if self.auth.mode == AuthMode::ApiKey && self.auth.api_keys.is_empty() {
-            return Err(ConfigError::Invalid(
-                "auth mode is api_key but no API keys are configured".to_string(),
+            return Err(ConfigError::invalid(
+                "auth.api_keys",
+                "At least one API key is required in api_key mode.",
             ));
         }
         if self.auth.mode == AuthMode::Oidc && self.auth.oidc.issuer.is_none() {
-            return Err(ConfigError::Invalid(
-                "auth mode is oidc but no issuer is configured".to_string(),
+            return Err(ConfigError::invalid(
+                "auth.oidc.issuer",
+                "The issuer is required in OIDC mode.",
             ));
         }
         if self.auth.mode == AuthMode::Oidc
@@ -857,15 +932,15 @@ impl ResolvedConfig {
                 .is_none_or(str::is_empty)
             && !self.auth.oidc.allow_missing_audience
         {
-            return Err(ConfigError::Invalid(
-                "auth mode is oidc but no audience is configured; set auth.oidc.audience or \
-                 explicitly set auth.oidc.allow_missing_audience: true (unsafe)"
-                    .to_string(),
+            return Err(ConfigError::invalid(
+                "auth.oidc.audience",
+                "The audience is required in OIDC mode.",
             ));
         }
         if self.vault.backend == VaultBackend::Postgres && self.vault.indexed.is_none() {
-            return Err(ConfigError::Invalid(
-                "postgres backend requires vault.indexed".into(),
+            return Err(ConfigError::invalid(
+                "vault.indexed",
+                "Indexed storage is required with the postgres backend.",
             ));
         }
         if let Some(indexed) = &self.vault.indexed {
@@ -893,12 +968,13 @@ impl ResolvedConfig {
                     .len()
                     != indexed.shard_ids.len()
             {
-                return Err(ConfigError::Invalid("indexed storage requires authentication, a durable key, a complete immutable shard map, and either postgres without legacy writers or vault_kv2 with drained legacy writers".into()));
+                return Err(ConfigError::invalid("vault.indexed", "Requires authentication, a durable key, a positive TTL, a complete shard map, and compatible backend and legacy writer settings."));
             }
         }
         if self.vault.backend == VaultBackend::VaultKv2 && self.vault.address.is_none() {
-            return Err(ConfigError::Invalid(
-                "token map backend is vault_kv2 but no address is configured".to_string(),
+            return Err(ConfigError::invalid(
+                "vault.address",
+                "The address is required with the vault_kv2 backend.",
             ));
         }
         if self.vault.backend == VaultBackend::VaultKv2
@@ -910,10 +986,9 @@ impl ResolvedConfig {
                 .map(str::trim)
                 .is_none_or(str::is_empty)
         {
-            return Err(ConfigError::Invalid(
-                "vault_kv2 kubernetes auth requires vault.kubernetes_role \
-                 (dedicated redact-gateway role on the token-map service; never external-secrets)"
-                    .to_string(),
+            return Err(ConfigError::invalid(
+                "vault.kubernetes_role",
+                "A dedicated gateway role is required with Kubernetes authentication.",
             ));
         }
         if self.audit.export == AuditExport::Ledger {
@@ -933,30 +1008,33 @@ impl ResolvedConfig {
                     .is_some_and(|name| !name.trim().is_empty())
                 && !self.auth.oidc.allow_missing_audience;
             if self.audit.ledger.tenants_from_token && !scoped_oidc {
-                return Err(ConfigError::Invalid(
-                    "tenants_from_token requires OIDC with audience and explicit tenant_claim"
-                        .into(),
+                return Err(ConfigError::invalid(
+                    "audit.ledger.tenants_from_token",
+                    "Requires OIDC with an audience and an explicit tenant claim.",
                 ));
             }
             if named && self.auth.tenant_key_files.is_empty() && !scoped_oidc {
-                return Err(ConfigError::Invalid("named ledger tenants require tenant_key_files or OIDC with audience and explicit tenant_claim".into()));
+                return Err(ConfigError::invalid("audit.ledger.tenants", "Named tenants require tenant key files or OIDC with an audience and an explicit tenant claim."));
             }
         } else if self.audit.ledger != LedgerSettings::default()
             || self.vault.indexed.is_some()
             || (self.auth.mode == AuthMode::Oidc && self.auth.oidc.tenant_claim.is_some())
         {
-            return Err(ConfigError::Invalid(
-                "tenant-scoped or indexed operation requires audit.export: ledger".into(),
+            return Err(ConfigError::invalid(
+                "audit.export",
+                "Tenant-scoped or indexed operation requires ledger export.",
             ));
         }
         if self.audit.export == AuditExport::File && self.audit.file_path.is_none() {
-            return Err(ConfigError::Invalid(
-                "audit export is file but no path is configured".to_string(),
+            return Err(ConfigError::invalid(
+                "audit.file_path",
+                "The path is required with file export.",
             ));
         }
         if self.redaction.stream_holdback_bytes == 0 {
-            return Err(ConfigError::Invalid(
-                "stream holdback must be greater than zero".to_string(),
+            return Err(ConfigError::invalid(
+                "redaction.stream_holdback_bytes",
+                "Must be greater than zero.",
             ));
         }
 
@@ -964,35 +1042,31 @@ impl ResolvedConfig {
         // own inbound credential to the provider, because that is the same
         // header the caller authenticated with.
         if self.provider.forward_client_authorization && self.auth.mode != AuthMode::None {
-            return Err(ConfigError::Invalid(format!(
-                "provider.forward_client_authorization cannot be used with auth mode `{}`: \
-                 the caller's Authorization header carries the gateway credential and would \
-                 be sent to the provider. Configure provider.api_key instead, or run with \
-                 auth mode `none` on a trusted network.",
-                self.auth.mode.as_str()
-            )));
+            return Err(ConfigError::invalid(
+                "provider.forward_client_authorization",
+                "Must be disabled when the gateway authenticates callers; configure provider.api_key instead.",
+            ));
         }
 
         if let Some(key) = &self.vault.data_encryption_key {
             let decoded = base64::engine::general_purpose::STANDARD
                 .decode(key.trim())
-                .map_err(|e| {
-                    ConfigError::Invalid(format!("token sealing key is not valid base64: {e}"))
+                .map_err(|_| {
+                    ConfigError::invalid("vault.data_encryption_key", "Expected valid base64.")
                 })?;
             if decoded.len() != 32 {
-                return Err(ConfigError::Invalid(format!(
-                    "token sealing key must decode to 32 bytes, got {}",
-                    decoded.len()
-                )));
+                return Err(ConfigError::invalid(
+                    "vault.data_encryption_key",
+                    "Must decode to exactly 32 bytes.",
+                ));
             }
             // A key of all zeroes is what deployment templates carry as a
             // placeholder; treating it as real would silently make every
             // replica's ciphertext trivially forgeable.
             if decoded.iter().all(|byte| *byte == 0) {
-                return Err(ConfigError::Invalid(
-                    "token sealing key is all zero bytes, which is a placeholder value; \
-                     generate one with `openssl rand -base64 32`"
-                        .to_string(),
+                return Err(ConfigError::invalid(
+                    "vault.data_encryption_key",
+                    "Must not be an all-zero placeholder.",
                 ));
             }
         }
