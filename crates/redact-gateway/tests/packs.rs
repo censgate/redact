@@ -611,3 +611,12 @@ fn what_only_looks_like_an_infrastructure_credential_stays() {
         assert!(hits.is_empty(), "{text:?}: {hits:?}");
     }
 }
+
+#[test]
+fn every_shipped_pack_loads_in_full() {
+    let optional = repo_patterns_dir().join("optional");
+    for dir in [repo_patterns_dir(), optional] {
+        let packs = redact_gateway::packs::load_packs_in_full(&[dir]).expect("shipped packs");
+        assert!(!packs.is_empty());
+    }
+}

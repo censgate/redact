@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command line program, as the gateway does. Their types work with `--entities`,
   `--disable` and `list-entities`. Unlike the gateway, it stops if a pack can't be
   used in full, because a check that lacks a rule looks like one that found nothing.
+  Write the option after the command, once for each pack. A pack type with the name
+  of a compiled one adds to it. `redact_core::packs::load_packs_in_full` is the
+  strict loader.
 - Optional pack `patterns/optional/infrastructure-v1.yaml`: NATS seeds, Vault and
   OpenBao tokens without the `hv` prefix, Cloudflare API, Access and tunnel tokens,
   webhook signing secrets, Azure keys and signed links, Teams and Discord webhooks.

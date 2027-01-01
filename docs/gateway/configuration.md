@@ -282,8 +282,9 @@ export CENSGATE_PATTERN_PACKS=/app/patterns/compliance:/app/patterns/pii
 redact-gateway --pattern-pack ./patterns/optional/providers-v1.yaml
 ```
 
-The command line program takes the same option. It stops with an error if a pack
-or one of its rules can't be used:
+The command line program takes the same option, after the command and once for each
+pack. It stops with an error if a pack or one of its rules can't be used, or if a
+rule has a setting that is not known:
 
 ```bash
 redact analyze --pattern-pack ./patterns/optional/providers-v1.yaml -i notes.md

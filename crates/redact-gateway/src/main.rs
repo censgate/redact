@@ -16,8 +16,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand};
-use redact_gateway::config::{env as config_env, ConfigSourceKind, ResolvedConfig};
+use redact_gateway::config::{env as config_env, ConfigError, ConfigSourceKind, ResolvedConfig};
 #[cfg(unix)]
 use redact_gateway::server::reload_config;
 use redact_gateway::GatewayServer;
@@ -134,7 +135,7 @@ struct MaintainArgs {
 }
 
 impl Cli {
-    fn resolve(&self) -> Result<ResolvedConfig> {
+    fn resolve(&self) -> Result<ResolvedConfig, ConfigError> {
         // Flags are applied through the same environment overlay the library
         // uses, so precedence is identical however the gateway is launched.
         let mut overrides: Vec<(&str, String)> = Vec::new();
@@ -181,18 +182,81 @@ impl Cli {
             };
         }
 
-        ResolvedConfig::load().context("could not resolve configuration")
+        ResolvedConfig::load()
     }
+}
+
+fn allowed_cli_flag(argument: &str) -> Option<&'static str> {
+    Some(match argument.split_ascii_whitespace().next()? {
+        "--config" => "--config",
+        "--config-source" => "--config-source",
+        "--host" => "--host",
+        "--port" => "--port",
+        "--provider-base-url" => "--provider-base-url",
+        "--provider-api-key" => "--provider-api-key",
+        "--profile" => "--profile",
+        "--policy" => "--policy",
+        "--pattern-pack" => "--pattern-pack",
+        "--inventory" => "--inventory",
+        "--checkpoint" => "--checkpoint",
+        "--batch-limit" => "--batch-limit",
+        "--max-batches-per-context" => "--max-batches-per-context",
+        "--max-contexts" => "--max-contexts",
+        "--max-attempts" => "--max-attempts",
+        "--deadline-secs" => "--deadline-secs",
+        "--restart-pass" => "--restart-pass",
+        "--output" => "--output",
+        _ => return None,
+    })
+}
+
+fn exit_cli_error(error: &clap::Error) -> ! {
+    let kind = error.kind();
+    if matches!(kind, ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        let _ = error.print();
+        std::process::exit(error.exit_code());
+    }
+
+    let arguments = match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(argument)) => std::slice::from_ref(argument),
+        Some(ContextValue::Strings(arguments)) => arguments,
+        _ => &[],
+    };
+    let flags: Vec<_> = arguments
+        .iter()
+        .filter_map(|arg| allowed_cli_flag(arg))
+        .collect();
+    let message = match (kind, flags.as_slice()) {
+        (ErrorKind::ValueValidation, ["--config-source"]) => "Expected env, file or layered.",
+        (ErrorKind::ValueValidation, ["--port"]) => "Expected a port number between 0 and 65535.",
+        (ErrorKind::MissingRequiredArgument, _) => "A required argument is missing. See --help.",
+        (ErrorKind::UnknownArgument, _) => "Unrecognized argument. See --help.",
+        (ErrorKind::InvalidSubcommand, _) => "Unrecognized subcommand. See --help.",
+        _ => "Invalid or missing argument value. See --help.",
+    };
+    let field = if flags.is_empty() {
+        "command line".into()
+    } else {
+        flags.join(", ")
+    };
+    eprintln!("error: could not resolve configuration (kind: invalid_value) {field}: {message}");
+    std::process::exit(error.exit_code());
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => exit_cli_error(&error),
+    };
     let config = match cli.resolve() {
         Ok(config) => config,
         Err(err) => {
             // Telemetry is not up yet, so report the failure plainly.
-            eprintln!("error: {err:#}");
+            eprintln!(
+                "error: could not resolve configuration {}",
+                err.startup_diagnostic()
+            );
             std::process::exit(2);
         }
     };
@@ -288,18 +352,21 @@ async fn serve(
 /// Reload configuration when the process receives `SIGHUP`.
 #[cfg(unix)]
 fn spawn_reload_watcher(handle: redact_gateway::ConfigHandle) {
+    let mut hangup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+        Ok(signal) => signal,
+        Err(err) => {
+            warn!(kind = ?err.kind(), "could not listen for SIGHUP; configuration reload is disabled");
+            return;
+        }
+    };
     tokio::spawn(async move {
-        let mut hangup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-        {
-            Ok(signal) => signal,
-            Err(err) => {
-                warn!(error = %err, "could not listen for SIGHUP; configuration reload is disabled");
-                return;
-            }
-        };
         while hangup.recv().await.is_some() {
             if let Err(err) = reload_config(&handle) {
-                warn!(error = %err, "configuration reload failed");
+                let diagnostic = err.downcast_ref::<ConfigError>().map_or_else(
+                    || "(kind: config_error)".to_string(),
+                    ConfigError::startup_diagnostic,
+                );
+                warn!(error = %diagnostic, "configuration reload failed");
             }
         }
     });

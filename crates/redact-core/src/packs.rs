@@ -335,6 +335,87 @@ pub fn load_packs(
     ))
 }
 
+/// The settings a rule may have, as [`PatternDefinition`] reads them.
+const RULE_SETTINGS: &[&str] = &[
+    "id",
+    "regex",
+    "name",
+    "category",
+    "entity_type",
+    "confidence",
+    "description",
+    "examples",
+    "replacement",
+    "enabled",
+    "entropy",
+    "value_group",
+];
+
+/// Load packs for a caller that has to know that every rule is there.
+///
+/// Like [`load_packs`], with one recognizer for each file, but nothing is
+/// skipped: a rule that doesn't compile, a rule with a setting that is not known
+/// (a typing mistake would change what it matches), a file without an enabled rule
+/// and a directory without a pack are errors.
+///
+/// # Errors
+/// Returns the first problem found. It names the file and the rule.
+pub fn load_packs_in_full(paths: &[PathBuf]) -> Result<Vec<PackRecognizer>, PackError> {
+    let mut files = Vec::new();
+    for path in paths {
+        let before = files.len();
+        collect_yaml_files(path, &mut files)?;
+        if files.len() == before {
+            return Err(unusable(path, "no pattern pack in it"));
+        }
+    }
+    files.sort();
+    files.dedup();
+    let mut recognizers = Vec::with_capacity(files.len());
+    for file in files {
+        check_rule_settings(&file)?;
+        let (recognizer, report) = load_packs(std::slice::from_ref(&file))?;
+        if let Some(problem) = report.errors.first() {
+            return Err(unusable(&file, problem));
+        }
+        recognizers.push(recognizer.ok_or_else(|| unusable(&file, "no enabled pattern in it"))?);
+    }
+    Ok(recognizers)
+}
+
+fn unusable(path: &Path, problem: &str) -> PackError {
+    PackError::Parse {
+        origin: path.display().to_string(),
+        message: problem.to_string(),
+    }
+}
+
+fn check_rule_settings(file: &Path) -> Result<(), PackError> {
+    #[derive(Deserialize)]
+    struct Settings {
+        #[serde(default)]
+        patterns: Vec<std::collections::BTreeMap<String, serde_norway::Value>>,
+    }
+    let yaml = fs::read_to_string(file).map_err(|source| PackError::Io {
+        path: file.to_path_buf(),
+        source,
+    })?;
+    let pack: Settings =
+        serde_norway::from_str(&yaml).map_err(|e| unusable(file, &e.to_string()))?;
+    for (index, rule) in pack.patterns.iter().enumerate() {
+        if let Some(setting) = rule
+            .keys()
+            .find(|name| !RULE_SETTINGS.contains(&name.as_str()))
+        {
+            return Err(unusable(
+                file,
+                &format!("rule {}: unknown setting `{setting}`", index + 1),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn collect_yaml_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), PackError> {
     if !path.exists() {
         return Err(PackError::PathNotFound(path.to_path_buf()));

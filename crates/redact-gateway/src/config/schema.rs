@@ -229,15 +229,23 @@ pub struct TelemetryDocument {
 impl GatewayDocument {
     /// Parse a configuration document from a YAML string.
     pub fn from_yaml(yaml: &str, origin: &str) -> Result<Self, ConfigError> {
-        serde_norway::from_str(yaml).map_err(|e| ConfigError::Parse {
-            path: origin.to_string(),
-            message: e.to_string(),
+        serde_norway::from_str(yaml).map_err(|error| {
+            let message = error.to_string();
+            let (position, duplicate_field) =
+                super::yaml_diagnostic::position(yaml, &error, &message);
+            ConfigError::Parse {
+                path: origin.to_string(),
+                message,
+                position,
+                duplicate_field,
+            }
         })
     }
 
     /// Read and parse a configuration document from disk.
     pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+            field: "config",
             path: path.display().to_string(),
             source,
         })?;
@@ -423,8 +431,9 @@ impl GatewayDocument {
         }
 
         if self.policy.is_some() && self.policy_file.is_some() {
-            return Err(ConfigError::Invalid(
-                "configuration sets both `policy` and `policy_file`; choose one".to_string(),
+            return Err(ConfigError::invalid(
+                "policy_file",
+                "Set either policy or policy_file, not both.",
             ));
         }
 
@@ -434,6 +443,7 @@ impl GatewayDocument {
         } else if let Some(policy_file) = self.policy_file {
             let path = resolve_path(base_dir, policy_file);
             let text = std::fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+                field: "policy_file",
                 path: path.display().to_string(),
                 source,
             })?;

@@ -767,7 +767,20 @@ fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
     let not_a_pack = pack("patterns: 7\n");
     let empty = pack("patterns: []\n");
     let missing = std::path::PathBuf::from("no-such-pack.yaml");
-    for path in [bad_rule.path(), not_a_pack.path(), empty.path(), &missing] {
+    let misspelled = pack(&format!("{VENDOR_PACK}    value_gorup: 1\n"));
+    let no_pack = tempfile::tempdir().unwrap();
+    let one_of_two = tempfile::tempdir().unwrap();
+    std::fs::write(one_of_two.path().join("good.yaml"), VENDOR_PACK).unwrap();
+    std::fs::write(one_of_two.path().join("empty.yaml"), "patterns: []\n").unwrap();
+    for path in [
+        bad_rule.path(),
+        not_a_pack.path(),
+        empty.path(),
+        misspelled.path(),
+        no_pack.path(),
+        one_of_two.path(),
+        &missing,
+    ] {
         cli()
             .args(["analyze", "nothing here", "--pattern-pack"])
             .arg(path)
@@ -823,4 +836,71 @@ patterns:
         }
     }
     assert_eq!(String::from_utf8(left).unwrap(), "x ................... y");
+}
+
+/// A pack is never dropped without a word, wherever its option stands.
+#[test]
+fn every_named_pattern_pack_is_loaded() {
+    let first = pack(VENDOR_PACK);
+    let second = pack(
+        &VENDOR_PACK
+            .replace("VENDOR_TOKEN", "OTHER_TOKEN")
+            .replace("ven_", "oth_"),
+    );
+    let text = format!("ven_{0} oth_{0}", "a1".repeat(16));
+    cli()
+        .args(["--format", "json", "analyze", &text, "--pattern-pack"])
+        .arg(first.path())
+        .arg("--pattern-pack")
+        .arg(second.path())
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("VENDOR_TOKEN").and(predicate::str::contains("OTHER_TOKEN")),
+        );
+    cli()
+        .arg("--pattern-pack")
+        .arg(first.path())
+        .args(["analyze", &text, "--pattern-pack"])
+        .arg(second.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty());
+}
+
+/// A pack that uses the name of a compiled type adds to it.
+#[test]
+fn a_pack_does_not_take_over_the_name_of_a_compiled_type() {
+    for name in ["EmailAddress", "EMAIL_ADDRESS"] {
+        let file = pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"{name}\"\n    regex: 'mock-email'\n    confidence: 0.9\n"
+        ));
+        let text = "t@example.test mock-email";
+        for (option, found) in [("--entities", 2), ("--disable", 0)] {
+            let out = cli()
+                .args([
+                    "--format",
+                    "json",
+                    "analyze",
+                    text,
+                    option,
+                    "EmailAddress",
+                    "--pattern-pack",
+                ])
+                .arg(file.path())
+                .output()
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let hits = result["detected_entities"].as_array().unwrap();
+            let named = hits
+                .iter()
+                .filter(|hit| {
+                    let kind = &hit["entity_type"];
+                    let label = kind["CUSTOM"].as_str().or(kind.as_str()).unwrap();
+                    ["EmailAddress", "EMAIL_ADDRESS"].contains(&label)
+                })
+                .count();
+            assert_eq!(named, found, "{option} with a pack's {name}: {hits:?}");
+        }
+    }
 }
