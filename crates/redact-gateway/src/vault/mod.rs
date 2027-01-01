@@ -54,6 +54,26 @@ pub enum TokenMapError {
     Disabled,
 }
 
+impl TokenMapError {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Indexed(err) => match err {
+                redact_token_store::Error::Invalid => "invalid",
+                redact_token_store::Error::Retired => "retired",
+                redact_token_store::Error::Unavailable => "unavailable",
+                redact_token_store::Error::Busy => "busy",
+                redact_token_store::Error::Capacity => "capacity",
+                redact_token_store::Error::Integrity => "integrity",
+            },
+            Self::LegacyHistory => "legacy_history",
+            Self::Unavailable(_) => "unavailable",
+            Self::Backend(_) => "backend",
+            Self::Conflict(_) => "conflict",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
 /// Maximum number of predecessor subjects stored for one credential.
 pub const MAX_PREDECESSOR_SUBJECTS: usize = 32;
 

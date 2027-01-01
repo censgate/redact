@@ -57,6 +57,22 @@ pub enum PackError {
     },
 }
 
+impl PackError {
+    fn log(&self) {
+        let (kind, message) = match self {
+            Self::PathNotFound(_) => ("missing", "pattern pack path does not exist"),
+            Self::Io { .. } => ("io", "could not read pattern pack"),
+            Self::Parse { .. } => return,
+        };
+        tracing::warn!(
+            component = "pattern_pack",
+            setting = "packs.paths",
+            kind,
+            "{message}"
+        );
+    }
+}
+
 /// Summary of a [`load_packs`] invocation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackLoadReport {
@@ -274,9 +290,20 @@ fn alias_for_stem(stem: &str, full_id: &str) -> Option<&'static str> {
 /// rather than repaired, because silently rewriting a pattern would change
 /// what it matches.
 pub fn load_pack_str(yaml: &str, origin: &str) -> Result<PatternPack, PackError> {
-    let mut pack: PatternPack = serde_norway::from_str(yaml).map_err(|e| PackError::Parse {
-        origin: origin.to_string(),
-        message: e.to_string(),
+    let mut pack: PatternPack = serde_norway::from_str(yaml).map_err(|err| {
+        let location = err.location();
+        tracing::warn!(
+            component = "pattern_pack",
+            setting = "packs.paths",
+            kind = "parse",
+            line = location.as_ref().map(serde_norway::Location::line),
+            column = location.as_ref().map(serde_norway::Location::column),
+            "could not parse pattern pack"
+        );
+        PackError::Parse {
+            origin: origin.to_string(),
+            message: err.to_string(),
+        }
     })?;
     if pack.name.is_none() {
         pack.name = Some(pack_name_from_origin(origin));
@@ -310,7 +337,7 @@ pub fn load_packs(
 
     let mut files = Vec::new();
     for path in paths {
-        collect_yaml_files(path, &mut files)?;
+        collect_yaml_files(path, &mut files).inspect_err(PackError::log)?;
     }
     files.sort();
     files.dedup();
@@ -318,7 +345,10 @@ pub fn load_packs(
     for file in files {
         match load_pack_file(&file, &mut report, &mut compiled, &mut pack_names) {
             Ok(()) => {}
-            Err(e) => report.errors.push(e.to_string()),
+            Err(err) => {
+                err.log();
+                report.errors.push(err.to_string());
+            }
         }
     }
 
@@ -427,9 +457,9 @@ fn compile_pack_patterns(
             Some("generic") => true,
             Some(other) => {
                 tracing::warn!(
-                    pack = %pack_name,
-                    pattern_id = %pattern.id,
-                    entropy = %other,
+                    component = "pattern_pack",
+                    field = "entropy",
+                    kind = "unsupported_mode",
                     "skipping pattern with unknown entropy mode"
                 );
                 report.patterns_skipped += 1;
@@ -444,8 +474,9 @@ fn compile_pack_patterns(
             Ok(regex) => {
                 if entropy_generic && regex.original().captures_len() < 2 {
                     tracing::warn!(
-                        pack = %pack_name,
-                        pattern_id = %pattern.id,
+                        component = "pattern_pack",
+                        field = "regex",
+                        kind = "missing_capture_group",
                         "skipping entropy:generic pattern without capture group 1"
                     );
                     report.patterns_skipped += 1;
@@ -458,9 +489,9 @@ fn compile_pack_patterns(
                 if let Some(group) = pattern.value_group {
                     if group == 0 || group >= regex.original().captures_len() {
                         tracing::warn!(
-                            pack = %pack_name,
-                            pattern_id = %pattern.id,
-                            value_group = group,
+                            component = "pattern_pack",
+                            field = "value_group",
+                            kind = "out_of_range",
                             "skipping pattern with invalid value_group"
                         );
                         report.patterns_skipped += 1;
@@ -484,9 +515,9 @@ fn compile_pack_patterns(
             }
             Err(err) => {
                 tracing::warn!(
-                    pack = %pack_name,
-                    pattern_id = %pattern.id,
-                    error = %err,
+                    component = "pattern_pack",
+                    field = "regex",
+                    kind = "invalid_regex",
                     "skipping pattern with invalid regex"
                 );
                 report.patterns_skipped += 1;

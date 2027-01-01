@@ -202,7 +202,13 @@ impl GatewayServer {
                 // Startup continues so a transient outage does not prevent the
                 // gateway from booting; fail-closed profiles reject at request
                 // time instead.
-                warn!(error = %err, backend = tokens.backend_name(), "token map backend is not reachable");
+                warn!(
+                    component = "token_map",
+                    operation = "health",
+                    kind = err.kind(),
+                    backend = tokens.backend_name(),
+                    "token map backend is not reachable"
+                );
             }
         }
 
@@ -293,7 +299,11 @@ impl GatewayServer {
         let config = self.config.load();
         let router = create_router(self.state.clone());
         if config.server.enable_http_trace {
-            router.layer(TraceLayer::new_for_http())
+            router.layer(
+                TraceLayer::new_for_http().make_span_with(|_: &axum::http::Request<_>| {
+                    tracing::debug_span!("http_request")
+                }),
+            )
         } else {
             router
         }
@@ -308,12 +318,14 @@ impl GatewayServer {
 
         let listener = tokio::net::TcpListener::bind(&address)
             .await
-            .with_context(|| format!("could not bind {address}"))?;
+            .map_err(|err| {
+                let kind = err.kind();
+                anyhow::Error::new(err).context(format!(
+                    "kind={kind:?} component=listener settings=server.host,server.port: could not bind the configured listener"
+                ))
+            })?;
 
         info!(
-            address = %address,
-            upstream = %config.provider.base_url,
-            profile = %config.policy.default_profile,
             auth = config.auth.mode.as_str(),
             token_map = config.vault.backend.as_str(),
             audit = config.audit.export.as_str(),
@@ -324,12 +336,22 @@ impl GatewayServer {
         let result = axum::serve(listener, router)
             .with_graceful_shutdown(shutdown_signal())
             .await
-            .context("server error");
+            .context("kind=serve_failed component=listener operation=serve: gateway could not serve requests");
 
         match tokio::time::timeout(std::time::Duration::from_secs(15), audit.shutdown()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => warn!(error = %err, "audit dispatcher did not shut down cleanly"),
-            Err(_) => warn!("audit drain timed out; pending records may be lost"),
+            Ok(Err(err)) => warn!(
+                component = "audit",
+                operation = "shutdown",
+                kind = err.kind(),
+                "audit dispatcher did not shut down cleanly"
+            ),
+            Err(_) => warn!(
+                component = "audit",
+                operation = "shutdown",
+                kind = "timeout",
+                "audit drain timed out; pending records may be lost"
+            ),
         }
         self.state.telemetry.shutdown();
         result
@@ -360,12 +382,11 @@ fn build_engine(config: &ResolvedConfig) -> Result<AnalyzerEngine> {
                     .add_recognizer(Arc::new(recognizer));
             }
             None => warn!(
-                paths = ?config.packs.paths,
+                component = "pattern_pack",
+                setting = "packs.paths",
+                kind = "no_usable_patterns",
                 "pattern pack paths matched no usable patterns"
             ),
-        }
-        for error in &report.errors {
-            warn!(error = %error, "pattern pack problem");
         }
     }
 

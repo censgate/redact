@@ -342,11 +342,17 @@ async fn serve(
     config: ResolvedConfig,
     telemetry: Arc<redact_gateway::telemetry::Telemetry>,
 ) -> Result<()> {
-    info!(telemetry = %telemetry.summary(), "telemetry configured");
+    info!(
+        component = "telemetry",
+        operations = config.telemetry.operations.as_str(),
+        "telemetry configured"
+    );
 
-    let server = GatewayServer::with_telemetry(config, telemetry).await?;
+    let server = GatewayServer::with_telemetry(config, telemetry)
+        .await
+        .map_err(|_| anyhow::anyhow!("kind=initialization_failed component=gateway operation=serve: could not initialize the gateway"))?;
     spawn_reload_watcher(server.config_handle());
-    server.run().await
+    server.run().await.map_err(|err| anyhow::anyhow!("{err}"))
 }
 
 /// Reload configuration when the process receives `SIGHUP`.

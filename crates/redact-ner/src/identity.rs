@@ -59,25 +59,25 @@ impl IdentityRecognizer {
             return Ok(Self::contextual_only());
         };
         if !path.exists() {
-            if opts.required {
-                bail!(
-                    "CENSGATE_NER_REQUIRED is set but NER model is missing: {}",
-                    path.display()
-                );
-            }
             warn!(
-                path = %path.display(),
-                "NER model path does not exist; identity recognizer is contextual only"
+                component = "ner",
+                setting = "ner.model_path",
+                kind = "missing",
+                "configured NER model does not exist"
             );
+            if opts.required {
+                bail!("CENSGATE_NER_REQUIRED is set but the configured NER model is missing");
+            }
             return Ok(Self::contextual_only());
         }
 
         let ner = match NerRecognizer::from_file(&path) {
             Ok(ner) => ner,
-            Err(err) if !opts.required => {
+            Err(_) if !opts.required => {
                 warn!(
-                    path = %path.display(),
-                    error = %err,
+                    component = "ner",
+                    setting = "ner.model_path",
+                    kind = "load_failed",
                     "ONNX NER failed to load; identity recognizer is contextual only"
                 );
                 return Ok(Self::contextual_only());
@@ -85,19 +85,24 @@ impl IdentityRecognizer {
             Err(err) => return Err(err),
         };
         if !ner.is_available() {
+            warn!(
+                component = "ner",
+                setting = "ner.model_path",
+                kind = "unavailable",
+                "the configured ONNX NER model is unavailable"
+            );
             if opts.required {
                 bail!(
-                    "CENSGATE_NER_REQUIRED is set but ONNX NER did not become available at {}",
-                    path.display()
+                    "CENSGATE_NER_REQUIRED is set but the configured ONNX NER model is unavailable"
                 );
             }
-            warn!(
-                path = %path.display(),
-                "ONNX NER failed to load; identity recognizer is contextual only"
-            );
             return Ok(Self::contextual_only());
         }
-        info!(path = %path.display(), "identity recognizer: contextual + ONNX NER");
+        info!(
+            component = "ner",
+            setting = "ner.model_path",
+            "identity recognizer: contextual + ONNX NER"
+        );
         Ok(Self { ner: Some(ner) })
     }
 
