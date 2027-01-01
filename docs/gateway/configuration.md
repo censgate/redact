@@ -282,6 +282,13 @@ export CENSGATE_PATTERN_PACKS=/app/patterns/compliance:/app/patterns/pii
 redact-gateway --pattern-pack ./patterns/optional/providers-v1.yaml
 ```
 
+The command line program takes the same option. It stops with an error if a pack
+or one of its rules can't be used:
+
+```bash
+redact analyze --pattern-pack ./patterns/optional/providers-v1.yaml -i notes.md
+```
+
 Default Docker / Compose / Kubernetes images set
 `CENSGATE_PATTERN_PACKS=/app/patterns/compliance:/app/patterns/pii`.
 The loader skips directories named `optional/` and `quarantine/` even

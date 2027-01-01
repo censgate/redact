@@ -15,13 +15,11 @@ documentation = "https://github.com/censgate/redact/tree/main/crates/redact-cli"
 description = "CLI tool for PII detection and anonymization"
 
 [dependencies]
-redact-core = { path = "../redact-core", version = "0.14.1" }
-redact-ner = { path = "../redact-ner", version = "0.14.1" }
+redact-core = { path = "../redact-core", version = "0.14.1", features = ["packs"] }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-tokio = { workspace = true }
 
 [[bin]]
 name = "redact"

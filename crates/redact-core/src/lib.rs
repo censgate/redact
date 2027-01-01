@@ -55,6 +55,9 @@
 pub mod anonymizers;
 /// Analyzer engine that runs recognizers and anonymizers.
 pub mod engine;
+/// Runtime loading of YAML pattern packs.
+#[cfg(feature = "packs")]
+pub mod packs;
 /// Policies that filter and configure detection.
 pub mod policy;
 /// Pattern and secret recognizers.

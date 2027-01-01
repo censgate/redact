@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `redact --pattern-pack <file or directory>` loads YAML pattern packs in the
+  command line program, as the gateway does. Their types work with `--entities`,
+  `--disable` and `list-entities`. Unlike the gateway, it stops if a pack can't be
+  used in full, because a check that lacks a rule looks like one that found nothing.
+
+### Changed
+
+- The pack loader moved from `redact-gateway` to `redact-core`, behind the feature
+  `packs`, which is off by default. `redact_gateway::packs` still works.
+- `redact-cli` no longer depends on `redact-ner`, which it never used.
+
 ## [0.14.1] - 2026-12-31
 
 ### Fixed

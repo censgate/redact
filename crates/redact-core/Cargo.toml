@@ -17,7 +17,13 @@ description = "Core PII detection and anonymization engine"
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+# Load YAML pattern packs at run time. Off by default, so WASM stays without a
+# YAML parser and file access.
+packs = ["dep:serde_norway"]
+
 [dependencies]
+serde_norway = { workspace = true, optional = true }
 regex = { workspace = true }
 regex-automata = { workspace = true }
 regex-syntax = { workspace = true }

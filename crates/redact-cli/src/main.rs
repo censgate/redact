@@ -9,10 +9,12 @@ use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use redact_core::{
     anonymizers::{AnonymizationStrategy, AnonymizerConfig},
+    packs::load_packs,
     AnalysisResult, AnalyzerEngine, EntityType,
 };
 use std::io::{self, Read};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(name = "redact")]
@@ -29,6 +31,10 @@ struct Cli {
     /// Language hint (ISO 639-1, e.g. en, es, vi, zh, de). Pattern, secret, and pack recognizers run for every language; NER stays language-specific
     #[arg(short, long, global = true, default_value = "en")]
     language: String,
+
+    /// YAML pattern pack to load besides the compiled patterns: a file or a directory. Repeat it for more than one. A pack that cannot be used in full is an error
+    #[arg(long = "pattern-pack", global = true)]
+    pattern_packs: Vec<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -80,7 +86,7 @@ enum Commands {
         #[arg(long = "disable")]
         disable: Vec<String>,
     },
-    /// Print compiled entity types as JSON
+    /// Print the entity types that can be detected, loaded packs included
     ListEntities,
 }
 
@@ -118,6 +124,7 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    let engine = build_engine(&cli.pattern_packs)?;
 
     match cli.command {
         Commands::Analyze {
@@ -128,8 +135,8 @@ fn run() -> Result<()> {
             fail_on_detect,
         } => {
             let inputs = collect_inputs(text, &files)?;
-            let entity_types = resolve_entity_filter(&entities, &disable)?;
-            let detected = analyze(&inputs, &cli.language, &entity_types, cli.format)?;
+            let entity_types = resolve_entity_filter(&engine, &entities, &disable)?;
+            let detected = analyze(&engine, &inputs, &cli.language, &entity_types, cli.format)?;
             if fail_on_detect && detected > 0 {
                 std::process::exit(1);
             }
@@ -142,8 +149,9 @@ fn run() -> Result<()> {
             disable,
         } => {
             let inputs = collect_inputs(text, &files)?;
-            let entity_types = resolve_entity_filter(&entities, &disable)?;
+            let entity_types = resolve_entity_filter(&engine, &entities, &disable)?;
             anonymize(
+                &engine,
                 &inputs,
                 &cli.language,
                 strategy.into(),
@@ -152,11 +160,35 @@ fn run() -> Result<()> {
             )?;
         }
         Commands::ListEntities => {
-            print_entity_list(cli.format)?;
+            print_entity_list(&engine, cli.format)?;
         }
     }
 
     Ok(())
+}
+
+/// The compiled patterns, and those of `packs`.
+///
+/// The gateway skips a bad rule and goes on. Here nobody reads a start-up log, and
+/// a check that lacks a rule looks like one that found nothing, so it stops.
+fn build_engine(packs: &[PathBuf]) -> Result<AnalyzerEngine> {
+    let mut engine = AnalyzerEngine::new();
+    if packs.is_empty() {
+        return Ok(engine);
+    }
+    for path in packs {
+        let (recognizer, report) = load_packs(std::slice::from_ref(path))?;
+        if let Some(problem) = report.errors.first() {
+            return Err(anyhow::anyhow!("{problem}"));
+        }
+        let Some(recognizer) = recognizer else {
+            return Err(anyhow::anyhow!("no enabled pattern in {}", path.display()));
+        };
+        engine
+            .recognizer_registry_mut()
+            .add_recognizer(Arc::new(recognizer));
+    }
+    Ok(engine)
 }
 
 fn collect_inputs(
@@ -181,10 +213,20 @@ fn collect_inputs(
     Ok(vec![(None, buffer)])
 }
 
-fn parse_one_entity_type(label: &str) -> Result<EntityType> {
+fn parse_one_entity_type(engine: &AnalyzerEngine, label: &str) -> Result<EntityType> {
     let from_upper = EntityType::from(label.to_uppercase());
     if !matches!(from_upper, EntityType::Custom(_)) {
         return Ok(from_upper);
+    }
+    // A type that only a loaded pack has.
+    for name in [EntityType::from(label.to_string()), from_upper] {
+        if !engine
+            .recognizer_registry()
+            .recognizers_for_entity(&name)
+            .is_empty()
+        {
+            return Ok(name);
+        }
     }
     match label {
         "Person" => Ok(EntityType::Person),
@@ -259,17 +301,21 @@ fn parse_one_entity_type(label: &str) -> Result<EntityType> {
     }
 }
 
-fn parse_entity_types(entities: &[String]) -> Result<Option<Vec<EntityType>>> {
+fn parse_entity_types(
+    engine: &AnalyzerEngine,
+    entities: &[String],
+) -> Result<Option<Vec<EntityType>>> {
     if entities.is_empty() {
         return Ok(None);
     }
-    let types: Result<Vec<EntityType>> =
-        entities.iter().map(|e| parse_one_entity_type(e)).collect();
+    let types: Result<Vec<EntityType>> = entities
+        .iter()
+        .map(|e| parse_one_entity_type(engine, e))
+        .collect();
     Ok(Some(types?))
 }
 
-fn all_engine_entity_types() -> Vec<EntityType> {
-    let engine = AnalyzerEngine::new();
+fn all_engine_entity_types(engine: &AnalyzerEngine) -> Vec<EntityType> {
     let mut types = Vec::new();
     for recognizer in engine.recognizer_registry().recognizers() {
         for entity in recognizer.supported_entities() {
@@ -282,20 +328,21 @@ fn all_engine_entity_types() -> Vec<EntityType> {
 }
 
 fn resolve_entity_filter(
+    engine: &AnalyzerEngine,
     entities: &[String],
     disable: &[String],
 ) -> Result<Option<Vec<EntityType>>> {
     let disabled = disable
         .iter()
-        .map(|e| parse_one_entity_type(e))
+        .map(|e| parse_one_entity_type(engine, e))
         .collect::<Result<Vec<_>>>()?;
     if entities.is_empty() && disabled.is_empty() {
         return Ok(None);
     }
     let mut selected = if entities.is_empty() {
-        all_engine_entity_types()
+        all_engine_entity_types(engine)
     } else {
-        parse_entity_types(entities)?.unwrap_or_default()
+        parse_entity_types(engine, entities)?.unwrap_or_default()
     };
     selected.retain(|t| !disabled.contains(t));
     if selected.is_empty() {
@@ -306,8 +353,8 @@ fn resolve_entity_filter(
     Ok(Some(selected))
 }
 
-fn print_entity_list(format: OutputFormat) -> Result<()> {
-    let mut labels: Vec<String> = all_engine_entity_types()
+fn print_entity_list(engine: &AnalyzerEngine, format: OutputFormat) -> Result<()> {
+    let mut labels: Vec<String> = all_engine_entity_types(engine)
         .into_iter()
         .map(|t| t.as_str().to_string())
         .collect();
@@ -326,12 +373,12 @@ fn print_entity_list(format: OutputFormat) -> Result<()> {
 }
 
 fn analyze(
+    engine: &AnalyzerEngine,
     inputs: &[(Option<String>, String)],
     language: &str,
     entity_types: &Option<Vec<EntityType>>,
     format: OutputFormat,
 ) -> Result<usize> {
-    let engine = AnalyzerEngine::new();
     let multi = inputs.len() > 1;
     let is_json = matches!(format, OutputFormat::Json);
     let mut total = 0;
@@ -393,13 +440,13 @@ fn print_analysis_text(result: &AnalysisResult) {
 }
 
 fn anonymize(
+    engine: &AnalyzerEngine,
     inputs: &[(Option<String>, String)],
     language: &str,
     strategy: AnonymizationStrategy,
     entity_types: &Option<Vec<EntityType>>,
     format: OutputFormat,
 ) -> Result<()> {
-    let engine = AnalyzerEngine::new();
     let config = AnonymizerConfig {
         strategy,
         ..Default::default()
@@ -454,14 +501,14 @@ mod tests {
 
     #[test]
     fn test_parse_entity_types_empty() {
-        let result = parse_entity_types(&[]).unwrap();
+        let result = parse_entity_types(&AnalyzerEngine::new(), &[]).unwrap();
         assert!(result.is_none());
     }
 
     #[test]
     fn test_parse_entity_types_valid() {
         let entities = vec!["EmailAddress".to_string(), "UsSsn".to_string()];
-        let result = parse_entity_types(&entities).unwrap();
+        let result = parse_entity_types(&AnalyzerEngine::new(), &entities).unwrap();
         assert!(result.is_some());
         let types = result.unwrap();
         assert_eq!(types.len(), 2);
@@ -470,17 +517,20 @@ mod tests {
     #[test]
     fn test_parse_entity_types_invalid() {
         let entities = vec!["InvalidType".to_string()];
-        let result = parse_entity_types(&entities);
+        let result = parse_entity_types(&AnalyzerEngine::new(), &entities);
         assert!(result.is_err());
     }
 
     #[test]
     fn test_parse_screaming_snake_and_generic_secret() {
-        let types = parse_entity_types(&[
-            "GENERIC_SECRET".to_string(),
-            "GenericSecret".to_string(),
-            "AwsAccessKey".to_string(),
-        ])
+        let types = parse_entity_types(
+            &AnalyzerEngine::new(),
+            &[
+                "GENERIC_SECRET".to_string(),
+                "GenericSecret".to_string(),
+                "AwsAccessKey".to_string(),
+            ],
+        )
         .unwrap()
         .unwrap();
         assert_eq!(types[0], EntityType::GenericSecret);
@@ -491,6 +541,7 @@ mod tests {
     #[test]
     fn test_disable_subtracts_after_allow_list() {
         let filtered = resolve_entity_filter(
+            &AnalyzerEngine::new(),
             &["EmailAddress".to_string(), "GenericSecret".to_string()],
             &["GENERIC_SECRET".to_string()],
         )
@@ -502,6 +553,7 @@ mod tests {
     #[test]
     fn test_disable_all_is_an_error() {
         let err = resolve_entity_filter(
+            &AnalyzerEngine::new(),
             &["GenericSecret".to_string()],
             &["GenericSecret".to_string()],
         )

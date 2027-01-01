@@ -685,3 +685,142 @@ fn test_analyze_single_file_json_no_array_wrapper() {
     assert!(!parsed.is_array());
     assert!(parsed.get("detected_entities").is_some());
 }
+
+fn pack(yaml: &str) -> NamedTempFile {
+    let mut file = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+    file.write_all(yaml.as_bytes()).unwrap();
+    file
+}
+
+const VENDOR_PACK: &str = r#"
+version: "1.0"
+patterns:
+  - id: "ex_vendor_token"
+    entity_type: "VENDOR_TOKEN"
+    regex: '\bven_[A-Za-z0-9]{32}\b'
+    confidence: 0.95
+"#;
+
+#[test]
+fn a_pattern_pack_adds_its_types() {
+    let file = pack(VENDOR_PACK);
+    let token = format!("ven_{}", "a1".repeat(16));
+    let text = format!("vendor {token} jane@example.com");
+
+    cli()
+        .args(["--format", "json", "analyze", &text])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("VENDOR_TOKEN").not());
+
+    // All types, then only the one from the pack, by either spelling of its case.
+    cli()
+        .args(["--format", "json", "analyze", &text, "--pattern-pack"])
+        .arg(file.path())
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("VENDOR_TOKEN").and(predicate::str::contains("EMAIL_ADDRESS")),
+        );
+    for name in ["VENDOR_TOKEN", "vendor_token"] {
+        cli()
+            .args([
+                "--format",
+                "json",
+                "analyze",
+                &text,
+                "-e",
+                name,
+                "--pattern-pack",
+            ])
+            .arg(file.path())
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains("VENDOR_TOKEN")
+                    .and(predicate::str::contains("EMAIL_ADDRESS").not()),
+            );
+    }
+
+    cli()
+        .args(["anonymize", &text, "--pattern-pack"])
+        .arg(file.path())
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("[VENDOR_TOKEN]").and(predicate::str::contains(&token).not()),
+        );
+    cli()
+        .args(["list-entities", "--pattern-pack"])
+        .arg(file.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("VENDOR_TOKEN"));
+}
+
+/// A check that lacks a rule must not look like one that found nothing.
+#[test]
+fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
+    let bad_rule = pack(&format!(
+        "{VENDOR_PACK}  - id: \"ex_bad\"\n    regex: '(unclosed'\n"
+    ));
+    let not_a_pack = pack("patterns: 7\n");
+    let empty = pack("patterns: []\n");
+    let missing = std::path::PathBuf::from("no-such-pack.yaml");
+    for path in [bad_rule.path(), not_a_pack.path(), empty.path(), &missing] {
+        cli()
+            .args(["analyze", "nothing here", "--pattern-pack"])
+            .arg(path)
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty());
+    }
+    cli()
+        .args(["analyze", "nothing here", "-e", "VENDOR_TOKEN"])
+        .assert()
+        .failure();
+}
+
+/// Everything that any match covers is reported, so whoever replaces those places
+/// leaves no piece of a secret behind.
+#[test]
+fn overlapping_matches_are_covered_whole() {
+    let file = pack(
+        r#"
+patterns:
+  - id: "a"
+    entity_type: "FIRST_TOKEN"
+    regex: 'aaa_[a-z]{8}'
+    confidence: 0.9
+  - id: "b"
+    entity_type: "SECOND_TOKEN"
+    regex: '[a-z]{4}zz_[a-z]{6}'
+    confidence: 0.9
+"#,
+    );
+    let text = "x aaa_bcdefgzz_hijklm y";
+    let out = cli()
+        .args([
+            "--format",
+            "json",
+            "analyze",
+            text,
+            "-e",
+            "FIRST_TOKEN",
+            "-e",
+            "SECOND_TOKEN",
+        ])
+        .arg("--pattern-pack")
+        .arg(file.path())
+        .output()
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut left = text.as_bytes().to_vec();
+    for hit in result["detected_entities"].as_array().unwrap() {
+        let (start, end) = (hit["start"].as_u64().unwrap(), hit["end"].as_u64().unwrap());
+        for place in start..end {
+            left[usize::try_from(place).unwrap()] = b'.';
+        }
+    }
+    assert_eq!(String::from_utf8(left).unwrap(), "x ................... y");
+}

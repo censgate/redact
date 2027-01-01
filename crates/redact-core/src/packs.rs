@@ -2,10 +2,10 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
-//! Runtime loading of YAML pattern packs into a [`redact_core::Recognizer`].
+//! Runtime loading of YAML pattern packs into a [`Recognizer`](crate::Recognizer).
 //!
-//! Operators point the gateway at files or directories under `packs.paths`. Each
-//! YAML document follows the public pattern-pack schema shipped in
+//! Callers name files or directories: the gateway under `packs.paths`, the
+//! command line with `--pattern-pack`. Each YAML document follows the public pattern-pack schema shipped in
 //! `/patterns/**/*.yaml`. Patterns are compiled once at load time; a single
 //! bad third-party regex is skipped (and reported) rather than taking the
 //! process down.
@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
-use redact_core::recognizers::word_edges::{RelaxedWordEdges, WordEdgeRegex};
-use redact_core::types::{EntityType, RecognizerResult};
-use redact_core::{ceil_char_boundary, floor_char_boundary, Recognizer};
+use crate::recognizers::word_edges::{RelaxedWordEdges, WordEdgeRegex};
+use crate::types::{EntityType, RecognizerResult};
+use crate::{ceil_char_boundary, floor_char_boundary, Recognizer};
 
 fn default_true() -> bool {
     true
@@ -75,7 +75,7 @@ pub struct PackLoadReport {
 /// A deserialized YAML pattern pack document.
 ///
 /// Unknown top-level fields are ignored so third-party packs can carry
-/// extra metadata without breaking the gateway.
+/// extra metadata without breaking the loader.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct PatternPack {
     /// Optional logical name; when absent, loaders derive one from the
@@ -134,7 +134,7 @@ pub struct PatternDefinition {
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Optional entropy gate. Only `"generic"` is accepted; those rules call
-    /// [`redact_core::evaluate_generic_candidate`] and cannot skip the LHS
+    /// [`crate::evaluate_generic_candidate`] and cannot skip the LHS
     /// keyword / denylist / exclusion checks.
     #[serde(default)]
     pub entropy: Option<String>,
@@ -639,11 +639,9 @@ impl Recognizer for PackRecognizer {
                         let surrounding_end =
                             ceil_char_boundary(text, (matched.end() + 24).min(text.len()));
                         let surrounding = &text[surrounding_start..surrounding_end];
-                        let Some(score) = redact_core::evaluate_generic_candidate(
-                            matched.as_str(),
-                            lhs,
-                            surrounding,
-                        ) else {
+                        let Some(score) =
+                            crate::evaluate_generic_candidate(matched.as_str(), lhs, surrounding)
+                        else {
                             continue;
                         };
                         score
