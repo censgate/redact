@@ -537,7 +537,7 @@ async fn run_worker(
                 if let Err(err) = result {
                     let count = dropped.record();
                     if count == 1 || count.is_multiple_of(100) {
-                        tracing::warn!(component = "audit", operation = "emit", kind = err.kind(), dropped = count, "audit emit failed");
+                        tracing::warn!(component = "audit", operation = "emit", kind = err.kind(), sink = sink.name(), dropped = count, "audit emit failed");
                     }
                     failure = Some(err);
                 }

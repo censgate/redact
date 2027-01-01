@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{Context, Result};
 use redact_core::{EntityType, Recognizer, RecognizerResult};
 use tracing::{info, warn};
 
@@ -25,6 +25,20 @@ pub struct IdentityNerOptions {
     pub model_path: Option<PathBuf>,
     /// When true, missing or unloadable NER fails construction.
     pub required: bool,
+}
+
+/// Reasons the required identity model could not be initialized.
+#[derive(Debug, thiserror::Error)]
+pub enum IdentityNerError {
+    /// No model path was configured.
+    #[error("CENSGATE_NER_REQUIRED is set but CENSGATE_NER_MODEL_PATH is empty")]
+    ModelPathRequired,
+    /// The configured model was not found.
+    #[error("CENSGATE_NER_REQUIRED is set but the configured NER model is missing")]
+    ModelMissing,
+    /// The model or tokenizer could not be loaded.
+    #[error("CENSGATE_NER_REQUIRED is set but the configured ONNX NER model is unavailable")]
+    ModelUnavailable,
 }
 
 /// PERSON / LOCATION / ORGANIZATION recognizer used by redact-gateway.
@@ -53,7 +67,7 @@ impl IdentityRecognizer {
     pub fn from_options(opts: IdentityNerOptions) -> Result<Self> {
         let Some(path) = opts.model_path.filter(|p| !p.as_os_str().is_empty()) else {
             if opts.required {
-                bail!("CENSGATE_NER_REQUIRED is set but CENSGATE_NER_MODEL_PATH is empty");
+                return Err(IdentityNerError::ModelPathRequired.into());
             }
             info!("identity recognizer: contextual only (no NER model path)");
             return Ok(Self::contextual_only());
@@ -66,7 +80,7 @@ impl IdentityRecognizer {
                 "configured NER model does not exist"
             );
             if opts.required {
-                bail!("CENSGATE_NER_REQUIRED is set but the configured NER model is missing");
+                return Err(IdentityNerError::ModelMissing.into());
             }
             return Ok(Self::contextual_only());
         }
@@ -82,7 +96,7 @@ impl IdentityRecognizer {
                 );
                 return Ok(Self::contextual_only());
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(err).context(IdentityNerError::ModelUnavailable),
         };
         if !ner.is_available() {
             warn!(
@@ -92,9 +106,7 @@ impl IdentityRecognizer {
                 "the configured ONNX NER model is unavailable"
             );
             if opts.required {
-                bail!(
-                    "CENSGATE_NER_REQUIRED is set but the configured ONNX NER model is unavailable"
-                );
+                return Err(IdentityNerError::ModelUnavailable.into());
             }
             return Ok(Self::contextual_only());
         }

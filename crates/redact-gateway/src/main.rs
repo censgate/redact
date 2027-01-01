@@ -350,7 +350,9 @@ async fn serve(
 
     let server = GatewayServer::with_telemetry(config, telemetry)
         .await
-        .map_err(|_| anyhow::anyhow!("kind=initialization_failed component=gateway operation=serve: could not initialize the gateway"))?;
+        .map_err(|error| {
+            anyhow::Error::msg(redact_gateway::server::startup_failure_diagnostic(&error))
+        })?;
     spawn_reload_watcher(server.config_handle());
     server.run().await.map_err(|err| anyhow::anyhow!("{err}"))
 }

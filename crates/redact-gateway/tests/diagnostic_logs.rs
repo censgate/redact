@@ -1,5 +1,6 @@
 //! Regression tests for value-free gateway diagnostics.
 
+use std::ffi::OsStr;
 use std::io::Write;
 use std::net::TcpListener;
 use std::process::Command;
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use redact_gateway::config::env as config_env;
 use redact_gateway::packs::load_packs;
 use redact_gateway::{GatewayServer, ResolvedConfig};
 use redact_ner::{IdentityNerOptions, IdentityRecognizer, NerConfig, NerRecognizer};
@@ -71,7 +73,7 @@ fn pack_and_ner_diagnostics_omit_values() {
     let valid_yaml = dir.path().join("planted-pack-path.yaml");
     std::fs::write(
         &valid_yaml,
-        "name: planted-pack-name\npatterns:\n  - id: planted-pattern-id\n    regex: '[planted-regex-value'\n",
+        "name: planted-pack-name\npatterns:\n  - id: disabled\n    regex: unused\n    enabled: false\n  - id: planted-pattern-id\n    regex: '[planted-regex-value'\n",
     )
     .unwrap();
     let bad_yaml = dir.path().join("bad.yaml");
@@ -117,29 +119,98 @@ fn pack_and_ner_diagnostics_omit_values() {
             "missing {diagnostic}: {output}"
         );
     }
+    let parse = output
+        .lines()
+        .find(|line| line.contains("could not parse pattern pack"))
+        .unwrap();
+    assert!(parse.contains("file_index=1"), "{parse}");
+    let regex = output
+        .lines()
+        .find(|line| line.contains("invalid_regex"))
+        .unwrap();
+    assert!(regex.contains("file_index=2"), "{regex}");
+    assert!(regex.contains("pattern_index=2"), "{regex}");
     assert!(!output.contains("planted-"), "{output}");
+}
+
+fn gateway_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_redact-gateway"));
+    command
+        .env_clear()
+        .env("RUST_LOG", "debug")
+        .env("OTEL_TRACES_EXPORTER", "none")
+        .env("OTEL_METRICS_EXPORTER", "none")
+        .env("OTEL_LOGS_EXPORTER", "none");
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", system_root);
+    }
+    command
+}
+
+fn gateway_failure(command: &mut Command, planted_value: &str) -> String {
+    let output = command.output().unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stdout.contains(planted_value), "{stdout}");
+    assert!(!stderr.contains(planted_value), "{stderr}");
+    stderr.into_owned()
 }
 
 #[test]
 fn startup_diagnostic_omits_bind_values() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_redact-gateway"))
-        .env_clear()
-        .env("RUST_LOG", "debug")
-        .env("OTEL_TRACES_EXPORTER", "none")
-        .env("OTEL_METRICS_EXPORTER", "none")
-        .env("OTEL_LOGS_EXPORTER", "none")
-        .args(["--host", "127.0.0.1", "--port", &address.port().to_string()])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+    let stderr = gateway_failure(
+        gateway_command().args(["--host", "127.0.0.1", "--port", &address.port().to_string()]),
+        &address.to_string(),
     );
-    assert!(combined.contains("server.host,server.port"), "{combined}");
-    assert!(combined.contains("AddrInUse"), "{combined}");
-    assert!(!combined.contains(&address.to_string()), "{combined}");
+    assert!(
+        stderr.contains("component=listener settings=server.host,server.port"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("could not bind the configured listener"),
+        "{stderr}"
+    );
+    assert!(
+        stderr
+            .split_whitespace()
+            .any(|word| word.strip_prefix("kind=").is_some_and(
+                |kind| !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_alphabetic())
+            )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn startup_failures_report_the_stage_on_stderr_without_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let pack = dir.path().join("planted-missing-pack.yaml");
+    let model = dir.path().join("planted-missing-model.onnx");
+    let audit = dir.path().join("planted-audit-directory");
+    std::fs::create_dir(&audit).unwrap();
+
+    for (settings, diagnostic) in [
+        (
+            &[(config_env::PATTERN_PACKS, pack.as_os_str())][..],
+            "kind=missing component=pattern_pack setting=packs.paths: a configured pattern pack path does not exist",
+        ),
+        (
+            &[(config_env::NER_REQUIRED, OsStr::new("true")), (config_env::NER_MODEL_PATH, model.as_os_str())][..],
+            "kind=missing component=ner setting=ner.model_path: the configured NER model does not exist",
+        ),
+        (
+            &[(config_env::AUDIT_EXPORT, OsStr::new("file")), (config_env::AUDIT_FILE, audit.as_os_str())][..],
+            "kind=sink component=audit setting=audit.file_path: could not open the configured audit file",
+        ),
+        (
+            &[(config_env::AUDIT_EXPORT, OsStr::new("otlp")), ("OTEL_EXPORTER_OTLP_ENDPOINT", OsStr::new("http://planted-endpoint.invalid"))][..],
+            "kind=configuration component=audit setting=audit.export: OTLP audit requires an OpenTelemetry logger provider",
+        ),
+    ] {
+        let stderr = gateway_failure(gateway_command().envs(settings.iter().copied()), "planted-");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
 }
