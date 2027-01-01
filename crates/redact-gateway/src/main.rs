@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use redact_gateway::config::{env as config_env, ConfigSourceKind, ResolvedConfig};
+use redact_gateway::config::{env as config_env, ConfigError, ConfigSourceKind, ResolvedConfig};
 #[cfg(unix)]
 use redact_gateway::server::reload_config;
 use redact_gateway::GatewayServer;
@@ -134,7 +134,7 @@ struct MaintainArgs {
 }
 
 impl Cli {
-    fn resolve(&self) -> Result<ResolvedConfig> {
+    fn resolve(&self) -> Result<ResolvedConfig, ConfigError> {
         // Flags are applied through the same environment overlay the library
         // uses, so precedence is identical however the gateway is launched.
         let mut overrides: Vec<(&str, String)> = Vec::new();
@@ -181,7 +181,7 @@ impl Cli {
             };
         }
 
-        ResolvedConfig::load().context("could not resolve configuration")
+        ResolvedConfig::load()
     }
 }
 
@@ -192,7 +192,14 @@ async fn main() -> Result<()> {
         Ok(config) => config,
         Err(err) => {
             // Telemetry is not up yet, so report the failure plainly.
-            eprintln!("error: {err:#}");
+            let kind = match err {
+                ConfigError::InvalidValue { .. } => "invalid_value",
+                ConfigError::Io { .. } => "io",
+                ConfigError::Parse { .. } => "parse",
+                ConfigError::Invalid(_) => "invalid_configuration",
+                ConfigError::Policy(_) => "invalid_policy",
+            };
+            eprintln!("error: could not resolve configuration (kind: {kind})");
             std::process::exit(2);
         }
     };
