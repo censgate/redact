@@ -49,12 +49,22 @@ pub fn validate_database_url(value: &str) -> f32 {
     let Some((_, password)) = credentials.split_once(':') else {
         return 1.0;
     };
-    let query = place
-        .split_once('?')
-        .map_or_else(String::new, |(_, query)| query.to_ascii_lowercase());
-    let more = ["pass", "pwd", "secret", "token", "key"]
-        .iter()
-        .any(|name| query.contains(name));
+    let names_a_secret = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        ["pass", "pw", "secret", "token", "key"]
+            .iter()
+            .any(|name| text.contains(name))
+    };
+    let separators = ['?', '&', ';'];
+    let more = place
+        .split_once(separators)
+        .is_some_and(|(_, query)| names_a_secret(query))
+        || place
+            .split(separators)
+            .flat_map(|part| part.split('/'))
+            .filter_map(|part| part.split_once('='))
+            // An encoded name may be any name.
+            .any(|(name, _)| name.contains('%') || names_a_secret(name));
     if is_placeholder(password) && !more {
         0.0
     } else {
@@ -71,9 +81,16 @@ fn is_placeholder(password: &str) -> bool {
             .is_some_and(is_name)
     };
     let all = |mark: char| password.chars().count() >= 3 && password.chars().all(|c| c == mark);
-    // `$Ecret1` is a likely password, `$DB_PASSWORD` is not.
+    // `$ECRET1` and `$DEMO_PASS1` are likely passwords, `$DB_PASSWORD` is not.
     let shell = password.strip_prefix('$').is_some_and(|name| {
-        is_name(name) && !name.chars().any(|c| c.is_ascii_lowercase()) && name.len() >= 3
+        is_name(name)
+            && !name.chars().any(|c| c.is_ascii_lowercase())
+            && name.split('_').any(|word| {
+                matches!(
+                    word,
+                    "PASSWORD" | "PASSWD" | "PASS" | "PWD" | "PW" | "SECRET" | "TOKEN" | "KEY"
+                )
+            })
     });
     let capitals = password.chars().all(|c| c.is_ascii_uppercase() || c == '_')
         && password
@@ -594,6 +611,12 @@ mod tests {
             "postgres://app:$DB_PASSWORD@db/app?sslpassword=hunter2",
             "redis://${DB_USER}:hunter2@db",
             "postgres://app:COMPASS@db/app",
+            "postgres://app:$ECRET1@db/app",
+            "postgres://app:$DEMO_PASS1@db/app",
+            "postgres://app:$DB_PASSWORD@db/app?%70assword=hunter2",
+            "postgres://app:$DB_PASSWORD@db/app?options=password%3Dhunter2",
+            "postgres://app:$DB_PASSWORD@db/app;password=hunter2",
+            "postgres://app:$DB_PASSWORD@db/app&pwd=hunter2",
         ] {
             assert!(validate_database_url(link) > 0.9, "{link}");
         }

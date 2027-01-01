@@ -4,6 +4,7 @@
 
 //! Integration tests for YAML pattern pack loading.
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -394,6 +395,20 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
         .take(56)
         .collect();
     let signature = format!("{}%3D", letters(43));
+    let tunnel = |order: &[&str]| {
+        let rest: String = order
+            .iter()
+            .map(|name| {
+                let value = if *name == "t" {
+                    guid.clone()
+                } else {
+                    STANDARD.encode(letters(32))
+                };
+                format!(",\"{name}\":\"{value}\"")
+            })
+            .collect();
+        STANDARD.encode(format!("{{\"a\":\"{}\"{rest}}}", hex(32)))
+    };
     vec![
         whole("NATS_SEED", format!("SU{seed}")),
         whole("NATS_SEED", format!("SA{seed}")),
@@ -413,6 +428,11 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
             format!("s.{}", letters(24)),
             format!("The token is s.{}.", letters(24)),
         ),
+        whole("HASHICORP_VAULT_TOKEN", format!("r.{}", letters(24))),
+        whole("HASHICORP_VAULT_TOKEN", format!("s.{}.aB3dE", letters(24))),
+        whole("HASHICORP_VAULT_TOKEN", format!("b.AAAAAQ{}", letters(140))),
+        whole("HASHICORP_VAULT_TOKEN", format!("s.{}7", "aBcDeFgH".repeat(3).split_at(23).0)),
+        whole("HASHICORP_VAULT_TOKEN", format!("s.7{}", "aBcDeFgH".repeat(3).split_at(23).0)),
         whole("CLOUDFLARE_API_TOKEN", format!("cfut_{}", letters(48))),
         whole("CLOUDFLARE_API_TOKEN", format!("cfat_{}", letters(48))),
         whole("CLOUDFLARE_API_TOKEN", format!("cfk_{}", letters(48))),
@@ -420,9 +440,10 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
         whole("CLOUDFLARE_API_TOKEN", format!("cfoat_{}", letters(43))),
         (
             "CLOUDFLARE_TUNNEL_TOKEN",
-            format!("eyJhIjoi{}==", letters(170)),
-            format!("cloudflared tunnel run --token eyJhIjoi{}==\n", letters(170)),
+            tunnel(&["t", "s"]),
+            format!("cloudflared tunnel run --token {}\n", tunnel(&["t", "s"])),
         ),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["s", "t"])),
         whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}", letters(32))),
         whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}/+=", letters(41))),
         whole("AZURE_ACCESS_KEY", format!("{}+ASt{}A==", letters(76), letters(5))),
@@ -431,6 +452,21 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
             "AZURE_ACCESS_KEY",
             format!("{}==", letters(86)),
             format!("DefaultEndpointsProtocol=https;AccountName=a;AccountKey={}==;EndpointSuffix=x\n", letters(86)),
+        ),
+        (
+            "AZURE_ACCESS_KEY",
+            format!("{}==", letters(86)),
+            format!("AccountKey=\"{}==\"\n", letters(86)),
+        ),
+        (
+            "AZURE_ACCESS_KEY",
+            format!("{}==", letters(86)),
+            format!("{{\"AccountKey\": \"{}==\"}}\n", letters(86)),
+        ),
+        (
+            "AZURE_ACCESS_KEY",
+            format!("{}AzFu{}A%3D%3D", letters(44), letters(5)),
+            format!("https://example.azurewebsites.net/api/f?code={}AzFu{}A%3D%3D&x=1", letters(44), letters(5)),
         ),
         (
             "AZURE_ACCESS_KEY",
@@ -452,6 +488,16 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
             "AZURE_SAS_SIGNATURE",
             signature.clone(),
             format!("https://example.blob.core.windows.net/a/b.pdf?sig={signature}&se=2030-01-01"),
+        ),
+        (
+            "AZURE_SAS_SIGNATURE",
+            letters(43),
+            format!("https://example.logic.azure.com/workflows/a?sv=1.0&sig={}", letters(43)),
+        ),
+        (
+            "AZURE_SAS_SIGNATURE",
+            format!("%2B{}%2f", letters(41)),
+            format!("https://example.logic.azure.com/workflows/a?sig=%2B{}%2f&sv=1.0", letters(41)),
         ),
         whole(
             "TEAMS_WEBHOOK",
@@ -510,6 +556,28 @@ fn infrastructure_credentials_are_found_whole() {
     }
 }
 
+/// The delimiter after one credential is also the one before the next.
+#[test]
+fn infrastructure_credentials_side_by_side_are_all_found() {
+    let pack = infrastructure_pack();
+    for (kind, secret, text) in infrastructure_samples() {
+        let both = match kind {
+            "AZURE_SAS_SIGNATURE" => format!("?sig={secret}&sig={secret}"),
+            // Only in its place: see the samples.
+            _ if !text.starts_with("value: ") => continue,
+            _ => format!("{secret}\n{secret},{secret}"),
+        };
+        let hits = pack.analyze(&both, "en").expect("analyze");
+        for (start, _) in both.match_indices(&secret) {
+            assert!(
+                hits.iter()
+                    .any(|hit| hit.start <= start && hit.end >= start + secret.len()),
+                "{kind} at {start} in {both:?}: {hits:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn what_only_looks_like_an_infrastructure_credential_stays() {
     let pack = infrastructure_pack();
@@ -522,6 +590,11 @@ fn what_only_looks_like_an_infrastructure_credential_stays() {
         "s.handleAuthenticationFl2w.next".to_string(),
         "props.handleAuthenticationFl2w".to_string(),
         "s.handleAuthentication2FlowNow".to_string(),
+        "b.handleAuthenticationFl2w".to_string(),
+        // Base64 of another JSON text that starts with "a".
+        format!("eyJhIjoi{}==", "aB3d".repeat(42)),
+        format!("https://example.test/file?sig={digest}"),
+        format!("https://example.test/file?sig={digest}&a=1"),
         // Public keys, digests and hashes.
         format!("U{}", "ABCDEFG2".repeat(7)),
         format!("sha256:{digest}"),
