@@ -837,6 +837,26 @@ fn every_shipped_pack_loads_in_full() {
     }
 }
 
+fn hostile_chunks(prefix: &str) -> [String; 2] {
+    let ascii = format!("X a. key= https:// eyJ    {prefix}Xx09._- ");
+    let unicode = format!("{ascii}漢{prefix}Xx09 café ");
+    [ascii, unicode]
+}
+
+#[test]
+fn hostile_corpus_reaches_unicode_only_regex_paths() {
+    let chunks = hostile_chunks("demo");
+    let regex = WordEdgeRegex::new(r"\b漢demoXx09\b").expect("valid regex");
+    assert!(!chunks[0].contains('漢'));
+    assert_eq!(
+        chunks
+            .iter()
+            .map(|chunk| regex.matches(chunk, 0, false, None).count())
+            .sum::<usize>(),
+        1
+    );
+}
+
 #[test]
 fn shipped_rules_load_and_search_hostile_text_below_quadratic_time() {
     let root = repo_patterns_dir();
@@ -884,23 +904,26 @@ fn shipped_rules_load_and_search_hostile_text_below_quadratic_time() {
                     .chars()
                     .take_while(|ch| ch.is_ascii_alphanumeric() || "_:/=-".contains(*ch))
                     .collect();
-                let chunk = format!("X a. key= https:// eyJ    {prefix}Xx09._- ");
-                let small = chunk.repeat((64 * 1024) / chunk.len());
-                let large = small.repeat(4);
                 let search = |text: &str| {
                     let start = Instant::now();
                     std::hint::black_box(regex.matches(text, group, false, None).count());
                     start.elapsed()
                 };
-                let timings: Vec<_> = (0..3).map(|_| (search(&small), search(&large))).collect();
-                let small_time = timings.iter().map(|(small, _)| *small).min().unwrap();
-                let large_time = timings.iter().map(|(_, large)| *large).min().unwrap();
-                assert!(
-                    large_time <= small_time * 10 + Duration::from_millis(2),
-                    "{} / {}: 64 KiB {small_time:?}, 256 KiB {large_time:?}",
-                    path.display(),
-                    rule.id
-                );
+                for chunk in hostile_chunks(&prefix) {
+                    let small = chunk.repeat((64 * 1024) / chunk.len());
+                    let large = small.repeat(4);
+                    let timings: Vec<_> =
+                        (0..3).map(|_| (search(&small), search(&large))).collect();
+                    let small_time = timings.iter().map(|(small, _)| *small).min().unwrap();
+                    let large_time = timings.iter().map(|(_, large)| *large).min().unwrap();
+                    assert!(
+                        large_time <= small_time * 10 + Duration::from_millis(2),
+                        "{} / {}, ASCII={}: 64 KiB {small_time:?}, 256 KiB {large_time:?}",
+                        path.display(),
+                        rule.id,
+                        small.is_ascii()
+                    );
+                }
             }
         }
     }
