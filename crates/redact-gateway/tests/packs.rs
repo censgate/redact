@@ -652,6 +652,23 @@ fn webhook_signing_secrets_are_found_in_links() {
         let outer = format!("https://example.test/go?url={}", encode_link(&link, lower));
         let twice = encode_link(&once, lower);
         assert_infrastructure_span(&pack, "WEBHOOK_SIGNING_SECRET", &outer, &twice);
+        for end in ["%25", "%2526x", "%", "% x", "%2C"] {
+            let text = format!("secret={once}{end}");
+            assert_infrastructure_span(&pack, "WEBHOOK_SIGNING_SECRET", &text, &once);
+        }
+        for between in [",", "%2C", "%2c", "%20", "%252C", "&b=", "%26b%3D"] {
+            let text = format!("{once}{between}{once}");
+            let hits = pack.analyze(&text, "en").expect("analyze");
+            let mut spans: Vec<_> = hits.iter().map(|hit| (hit.start, hit.end)).collect();
+            spans.sort_unstable();
+            spans.dedup();
+            let second = once.len() + between.len();
+            assert_eq!(
+                spans,
+                [(0, once.len()), (second, text.len())],
+                "{between:?}"
+            );
+        }
     }
 }
 

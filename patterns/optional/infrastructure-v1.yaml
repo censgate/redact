@@ -138,7 +138,17 @@ patterns:
   - id: "opt_webhook_signing_secret"
     name: "Webhook signing secret"
     entity_type: "WEBHOOK_SIGNING_SECRET"
-    regex: '(?:\b|%3[Dd])(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,100}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_%\\-]|\\(?:[\x00-.0-\x7F]|$)|%(?:[\x00-14-\x7F]|2[0-46-9ACDEacde]|3[0-9A-CEFa-cef]|$)|$)'
+    regex: '\b(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,100}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  # Behind an encoded character, such as `%3D`, no word starts. A rule of its own
+  # keeps the one above fast.
+  - id: "opt_webhook_signing_secret_encoded"
+    name: "Webhook signing secret behind an encoded character"
+    entity_type: "WEBHOOK_SIGNING_SECRET"
+    regex: '%(?:25)?[0-9A-Fa-f]{2}(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,100}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
