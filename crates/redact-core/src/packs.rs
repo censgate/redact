@@ -539,9 +539,12 @@ fn may_hide_the_next(regex: &str, group: u64) -> bool {
     let prefix = hir.properties().look_set_prefix();
     let single_line = [Look::Start, Look::StartLF, Look::StartCRLF]
         .into_iter()
-        .any(|anchor| prefix.contains(anchor))
-        && !can_consume(&hir, b'\n')
-        && !can_consume(&hir, b'\r');
+        .any(|anchor| {
+            // A `\r` ends a line only for a rule in CRLF mode.
+            prefix.contains(anchor)
+                && !can_consume(&hir, b'\n')
+                && (anchor != Look::StartCRLF || !can_consume(&hir, b'\r'))
+        });
     match behind(&hir, group, single_line) {
         Some(Some(0)) | None => false,
         Some(Some(most)) => most > SHARED_DELIMITER || hir.properties().maximum_len().is_none(),
