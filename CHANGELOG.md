@@ -34,9 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The optional infrastructure pack finds webhooks and Azure Functions keys before
   encoded URL delimiters, and legacy Vault tokens before sentence punctuation.
-- The optional infrastructure pack also finds escaped webhook links and signatures
+- The optional infrastructure pack also finds escaped webhook links, signing secrets and signatures
   in JSON and nested URLs, slash-escaped Base64 credentials in JSON, and legacy
-  Vault and OpenBao batch tokens with bodies up to 8,192 characters.
+  Vault and OpenBao batch tokens with bodies up to 2,048 characters.
 - Of two values side by side, a pack rule with `value_group` found only the first
   when it takes the delimiter after its value. This needs a rule with a longest length.
 

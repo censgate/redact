@@ -642,15 +642,29 @@ fn infrastructure_links_are_found_inside_json_and_other_links() {
 }
 
 #[test]
+fn webhook_signing_secrets_are_found_in_links() {
+    let pack = infrastructure_pack();
+    let secret = format!("whsec_{}+/AA=", "aB3d".repeat(7));
+    for lower in [false, true] {
+        let once = encode_link(&secret, lower);
+        let link = format!("https://example.test/hook?secret={once}&x=1");
+        assert_infrastructure_span(&pack, "WEBHOOK_SIGNING_SECRET", &link, &once);
+        let outer = format!("https://example.test/go?url={}", encode_link(&link, lower));
+        let twice = encode_link(&once, lower);
+        assert_infrastructure_span(&pack, "WEBHOOK_SIGNING_SECRET", &outer, &twice);
+    }
+}
+
+#[test]
 fn legacy_vault_batch_tokens_can_carry_long_metadata() {
     let pack = infrastructure_pack();
-    let token = |body_len| format!("b.{}==.aB3dE", "aB3d".repeat(2049).split_at(body_len).0);
-    for body_len in [512, 8191, 8192] {
+    let token = |body_len| format!("b.{}==.aB3dE", "aB3d".repeat(513).split_at(body_len).0);
+    for body_len in [512, 2047, 2048] {
         let secret = token(body_len);
         let input = format!("export VAULT_TOKEN='{secret}'");
         assert_infrastructure_span(&pack, "HASHICORP_VAULT_TOKEN", &input, &secret);
     }
-    let overlong = token(8193);
+    let overlong = token(2049);
     assert!(pack.analyze(&overlong, "en").expect("analyze").is_empty());
 }
 
