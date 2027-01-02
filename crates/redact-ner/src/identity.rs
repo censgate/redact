@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{Context, Result};
 use redact_core::{EntityType, Recognizer, RecognizerResult};
 use tracing::{info, warn};
 
@@ -25,6 +25,20 @@ pub struct IdentityNerOptions {
     pub model_path: Option<PathBuf>,
     /// When true, missing or unloadable NER fails construction.
     pub required: bool,
+}
+
+/// Reasons the required identity model could not be initialized.
+#[derive(Debug, thiserror::Error)]
+pub enum IdentityNerError {
+    /// No model path was configured.
+    #[error("CENSGATE_NER_REQUIRED is set but CENSGATE_NER_MODEL_PATH is empty")]
+    ModelPathRequired,
+    /// The configured model was not found.
+    #[error("CENSGATE_NER_REQUIRED is set but the configured NER model is missing")]
+    ModelMissing,
+    /// The model or tokenizer could not be loaded.
+    #[error("CENSGATE_NER_REQUIRED is set but the configured ONNX NER model is unavailable")]
+    ModelUnavailable,
 }
 
 /// PERSON / LOCATION / ORGANIZATION recognizer used by redact-gateway.
@@ -53,51 +67,54 @@ impl IdentityRecognizer {
     pub fn from_options(opts: IdentityNerOptions) -> Result<Self> {
         let Some(path) = opts.model_path.filter(|p| !p.as_os_str().is_empty()) else {
             if opts.required {
-                bail!("CENSGATE_NER_REQUIRED is set but CENSGATE_NER_MODEL_PATH is empty");
+                return Err(IdentityNerError::ModelPathRequired.into());
             }
             info!("identity recognizer: contextual only (no NER model path)");
             return Ok(Self::contextual_only());
         };
         if !path.exists() {
-            if opts.required {
-                bail!(
-                    "CENSGATE_NER_REQUIRED is set but NER model is missing: {}",
-                    path.display()
-                );
-            }
             warn!(
-                path = %path.display(),
-                "NER model path does not exist; identity recognizer is contextual only"
+                component = "ner",
+                setting = "ner.model_path",
+                kind = "missing",
+                "configured NER model does not exist"
             );
+            if opts.required {
+                return Err(IdentityNerError::ModelMissing.into());
+            }
             return Ok(Self::contextual_only());
         }
 
         let ner = match NerRecognizer::from_file(&path) {
             Ok(ner) => ner,
-            Err(err) if !opts.required => {
+            Err(_) if !opts.required => {
                 warn!(
-                    path = %path.display(),
-                    error = %err,
+                    component = "ner",
+                    setting = "ner.model_path",
+                    kind = "load_failed",
                     "ONNX NER failed to load; identity recognizer is contextual only"
                 );
                 return Ok(Self::contextual_only());
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(err).context(IdentityNerError::ModelUnavailable),
         };
         if !ner.is_available() {
-            if opts.required {
-                bail!(
-                    "CENSGATE_NER_REQUIRED is set but ONNX NER did not become available at {}",
-                    path.display()
-                );
-            }
             warn!(
-                path = %path.display(),
-                "ONNX NER failed to load; identity recognizer is contextual only"
+                component = "ner",
+                setting = "ner.model_path",
+                kind = "unavailable",
+                "the configured ONNX NER model is unavailable"
             );
+            if opts.required {
+                return Err(IdentityNerError::ModelUnavailable.into());
+            }
             return Ok(Self::contextual_only());
         }
-        info!(path = %path.display(), "identity recognizer: contextual + ONNX NER");
+        info!(
+            component = "ner",
+            setting = "ner.model_path",
+            "identity recognizer: contextual + ONNX NER"
+        );
         Ok(Self { ner: Some(ner) })
     }
 

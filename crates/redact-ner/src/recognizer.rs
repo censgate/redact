@@ -278,11 +278,31 @@ impl NerRecognizer {
         let config = if let Some(model_dir) = model_path_ref.parent() {
             let config_path = model_dir.join("config.json");
             if config_path.exists() {
-                debug!("Loading NER config from: {}", config_path.display());
+                debug!(
+                    component = "ner",
+                    file = "config.json",
+                    "loading NER config"
+                );
                 match Self::load_config_from_file(&config_path, &model_path_str) {
                     Ok(cfg) => cfg,
-                    Err(e) => {
-                        warn!("Failed to load NER config.json: {}. Using defaults.", e);
+                    Err(err) => {
+                        if let Some(parse) = err.downcast_ref::<serde_json::Error>() {
+                            warn!(
+                                component = "ner",
+                                file = "config.json",
+                                kind = "parse",
+                                line = parse.line(),
+                                column = parse.column(),
+                                "could not parse NER config; using defaults"
+                            );
+                        } else {
+                            warn!(
+                                component = "ner",
+                                file = "config.json",
+                                kind = "read_failed",
+                                "could not read NER config; using defaults"
+                            );
+                        }
                         NerConfig {
                             model_path: model_path_str,
                             ..Default::default()
@@ -362,7 +382,12 @@ impl NerRecognizer {
                             map.insert(label.clone(), EntityType::DateTime);
                         }
                         _ => {
-                            debug!("Unmapped NER label: {} — no EntityType match", label);
+                            debug!(
+                                component = "ner",
+                                field = "id2label",
+                                kind = "unmapped_label",
+                                "NER label has no entity type mapping"
+                            );
                         }
                     }
                 }
@@ -387,10 +412,11 @@ impl NerRecognizer {
         let tokenizer_path = None;
 
         info!(
-            "Loaded NER config from {} ({} label mappings, {} id2label entries)",
-            config_path.display(),
-            label_mappings.len(),
-            id2label.len()
+            component = "ner",
+            file = "config.json",
+            label_mappings = label_mappings.len(),
+            id2label_entries = id2label.len(),
+            "loaded NER config"
         );
 
         Ok(NerConfig {
@@ -407,16 +433,26 @@ impl NerRecognizer {
     pub fn from_config(config: NerConfig) -> Result<Self> {
         // Try to load tokenizer if available
         let tokenizer = if let Some(ref tokenizer_path) = config.tokenizer_path {
-            debug!("Loading tokenizer from: {}", tokenizer_path);
+            debug!(
+                component = "ner",
+                setting = "tokenizer_path",
+                "loading tokenizer"
+            );
             match TokenizerWrapper::from_file(tokenizer_path) {
                 Ok(t) => {
-                    info!("✓ Tokenizer loaded successfully from: {}", tokenizer_path);
+                    info!(
+                        component = "ner",
+                        setting = "tokenizer_path",
+                        "tokenizer loaded"
+                    );
                     Some(t)
                 }
-                Err(e) => {
+                Err(_) => {
                     warn!(
-                        "Failed to load tokenizer: {}. NER will not be available.",
-                        e
+                        component = "ner",
+                        setting = "tokenizer_path",
+                        kind = "load_failed",
+                        "could not load tokenizer; NER will not be available"
                     );
                     None
                 }
@@ -427,14 +463,27 @@ impl NerRecognizer {
             if let Some(dir) = model_dir {
                 let tokenizer_json = dir.join("tokenizer.json");
                 if tokenizer_json.exists() {
-                    debug!("Loading tokenizer from: {}", tokenizer_json.display());
+                    debug!(
+                        component = "ner",
+                        file = "tokenizer.json",
+                        "loading tokenizer"
+                    );
                     match TokenizerWrapper::from_file(&tokenizer_json) {
                         Ok(t) => {
-                            info!("✓ Tokenizer loaded successfully from model directory");
+                            info!(
+                                component = "ner",
+                                file = "tokenizer.json",
+                                "tokenizer loaded"
+                            );
                             Some(t)
                         }
-                        Err(e) => {
-                            warn!("Failed to load tokenizer from model directory: {}", e);
+                        Err(_) => {
+                            warn!(
+                                component = "ner",
+                                file = "tokenizer.json",
+                                kind = "load_failed",
+                                "could not load tokenizer from model directory"
+                            );
                             None
                         }
                     }
@@ -453,12 +502,18 @@ impl NerRecognizer {
         let session = if !config.model_path.is_empty() {
             let model_path = Path::new(&config.model_path);
             if model_path.exists() {
-                debug!("Loading ONNX model from: {}", config.model_path);
+                debug!(
+                    component = "ner",
+                    setting = "ner.model_path",
+                    "loading ONNX model"
+                );
                 load_session_pool(&config.model_path)
             } else {
                 debug!(
-                    "Model path provided but file does not exist: {}",
-                    config.model_path
+                    component = "ner",
+                    setting = "ner.model_path",
+                    kind = "missing",
+                    "configured ONNX model does not exist"
                 );
                 None
             }
@@ -529,28 +584,33 @@ fn load_session_pool(model_path: &str) -> Option<SessionPool> {
     for i in 0..n {
         match NerRecognizer::load_one_session(model_path) {
             Ok(s) => sessions.push(Mutex::new(s)),
-            Err(e) => {
+            Err(_) => {
                 if sessions.is_empty() {
                     warn!(
-                        "Failed to load ONNX model: {}. NER will not be available.",
-                        e
+                        component = "ner",
+                        setting = "ner.model_path",
+                        kind = "load_failed",
+                        "could not load ONNX model; NER will not be available"
                     );
                     return None;
                 }
                 warn!(
-                    "ONNX session pool slot {} failed ({}); using {} session(s)",
-                    i,
-                    e,
-                    sessions.len()
+                    component = "ner",
+                    operation = "session_pool",
+                    kind = "load_failed",
+                    slot = i,
+                    sessions = sessions.len(),
+                    "ONNX session pool slot failed; using available sessions"
                 );
                 break;
             }
         }
     }
     info!(
-        "✓ ONNX model loaded successfully: {} (pool={})",
-        model_path,
-        sessions.len()
+        component = "ner",
+        setting = "ner.model_path",
+        sessions = sessions.len(),
+        "ONNX model loaded"
     );
     Some(SessionPool {
         sessions,
