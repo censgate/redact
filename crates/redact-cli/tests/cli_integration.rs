@@ -768,6 +768,19 @@ fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
     let empty = pack("patterns: []\n");
     let missing = std::path::PathBuf::from("no-such-pack.yaml");
     let misspelled = pack(&format!("{VENDOR_PACK}    value_gorup: 1\n"));
+    let rule = |regex: &str, more: &str| {
+        pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"EX\"\n    regex: '{regex}'\n    confidence: 0.9\n{more}"
+        ))
+    };
+    let two_groups = rule(
+        "(api_key)=([a-f0-9]{32})",
+        "    entropy: generic\n    value_group: 2\n",
+    );
+    let empty_group = rule("()demo_[a-f0-9]{32}", "    value_group: 1\n");
+    let optional_group = rule("demo_([a-f0-9]{32})?", "    value_group: 1\n");
+    let other_branch = rule("demo_(?:([a-f0-9]{32})|x)", "    value_group: 1\n");
+    let nothing = rule("x*", "");
     let no_pack = tempfile::tempdir().unwrap();
     let one_of_two = tempfile::tempdir().unwrap();
     std::fs::write(one_of_two.path().join("good.yaml"), VENDOR_PACK).unwrap();
@@ -777,6 +790,11 @@ fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
         not_a_pack.path(),
         empty.path(),
         misspelled.path(),
+        two_groups.path(),
+        empty_group.path(),
+        optional_group.path(),
+        other_branch.path(),
+        nothing.path(),
         no_pack.path(),
         one_of_two.path(),
         &missing,
@@ -876,7 +894,12 @@ fn a_pack_does_not_take_over_the_name_of_a_compiled_type() {
             "patterns:\n  - id: \"ex\"\n    entity_type: \"{name}\"\n    regex: 'mock-email'\n    confidence: 0.9\n"
         ));
         let text = "t@example.test mock-email";
-        for (option, found) in [("--entities", 2), ("--disable", 0)] {
+        for (option, label, found) in [
+            ("--entities", "EmailAddress", 2),
+            ("--entities", "EMAIL_ADDRESS", 2),
+            ("--disable", "EmailAddress", 0),
+            ("--disable", "EMAIL_ADDRESS", 0),
+        ] {
             let out = cli()
                 .args([
                     "--format",
@@ -884,7 +907,7 @@ fn a_pack_does_not_take_over_the_name_of_a_compiled_type() {
                     "analyze",
                     text,
                     option,
-                    "EmailAddress",
+                    label,
                     "--pattern-pack",
                 ])
                 .arg(file.path())
@@ -900,7 +923,10 @@ fn a_pack_does_not_take_over_the_name_of_a_compiled_type() {
                     ["EmailAddress", "EMAIL_ADDRESS"].contains(&label)
                 })
                 .count();
-            assert_eq!(named, found, "{option} with a pack's {name}: {hits:?}");
+            assert_eq!(
+                named, found,
+                "{option} {label} with a pack's {name}: {hits:?}"
+            );
         }
     }
 }

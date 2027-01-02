@@ -216,17 +216,19 @@ fn collect_inputs(
 }
 
 /// Every type that `label` names: the compiled one, and any that a loaded pack
-/// gives the same name, so neither is dropped without a word.
+/// gives the same name, in whichever of its spellings, so neither is dropped
+/// without a word.
 fn entity_types_named(engine: &AnalyzerEngine, label: &str) -> Result<Vec<EntityType>> {
-    let mut types: Vec<EntityType> = parse_compiled_entity_type(label).into_iter().collect();
-    for name in [label.to_string(), label.to_uppercase()] {
-        let name = EntityType::from(name);
-        let known = !engine
-            .recognizer_registry()
-            .recognizers_for_entity(&name)
-            .is_empty();
-        if known && !types.contains(&name) {
-            types.push(name);
+    let compiled = parse_compiled_entity_type(label);
+    let mut types: Vec<EntityType> = compiled.iter().cloned().collect();
+    for recognizer in engine.recognizer_registry().recognizers() {
+        for known in recognizer.supported_entities() {
+            let name = known.as_str();
+            let same = name.eq_ignore_ascii_case(label)
+                || (compiled.is_some() && parse_compiled_entity_type(name) == compiled);
+            if same && !types.contains(known) {
+                types.push(known.clone());
+            }
         }
     }
     if types.is_empty() {
