@@ -57,6 +57,24 @@ pub enum PackError {
     },
 }
 
+impl PackError {
+    fn log(&self, path_index: Option<usize>, file_index: Option<usize>) {
+        let (kind, message) = match self {
+            Self::PathNotFound(_) => ("missing", "pattern pack path does not exist"),
+            Self::Io { .. } => ("io", "could not read pattern pack"),
+            Self::Parse { .. } => return,
+        };
+        tracing::warn!(
+            component = "pattern_pack",
+            setting = "packs.paths",
+            kind,
+            path_index,
+            file_index,
+            "{message}"
+        );
+    }
+}
+
 /// Summary of a [`load_packs`] invocation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackLoadReport {
@@ -273,10 +291,33 @@ fn alias_for_stem(stem: &str, full_id: &str) -> Option<&'static str> {
 /// Documents are parsed strictly. A pack that does not parse is reported
 /// rather than repaired, because silently rewriting a pattern would change
 /// what it matches.
+///
+/// # Errors
+/// Returns a parse error when the YAML is invalid or does not match the pack schema.
 pub fn load_pack_str(yaml: &str, origin: &str) -> Result<PatternPack, PackError> {
-    let mut pack: PatternPack = serde_norway::from_str(yaml).map_err(|e| PackError::Parse {
-        origin: origin.to_string(),
-        message: e.to_string(),
+    load_pack_document(yaml, origin, None)
+}
+
+fn load_pack_document(
+    yaml: &str,
+    origin: &str,
+    file_index: Option<usize>,
+) -> Result<PatternPack, PackError> {
+    let mut pack: PatternPack = serde_norway::from_str(yaml).map_err(|err| {
+        let location = err.location();
+        tracing::warn!(
+            component = "pattern_pack",
+            setting = "packs.paths",
+            kind = "parse",
+            file_index,
+            line = location.as_ref().map(serde_norway::Location::line),
+            column = location.as_ref().map(serde_norway::Location::column),
+            "could not parse pattern pack"
+        );
+        PackError::Parse {
+            origin: origin.to_string(),
+            message: err.to_string(),
+        }
     })?;
     if pack.name.is_none() {
         pack.name = Some(pack_name_from_origin(origin));
@@ -301,6 +342,13 @@ fn pack_name_from_origin(origin: &str) -> String {
 ///
 /// Returns [`None`] for the recognizer when zero patterns compiled
 /// successfully.
+///
+/// Diagnostic indices start at one: `path_index` follows configuration order,
+/// `file_index` follows the sorted, deduplicated YAML files, and `pattern_index`
+/// follows the `patterns` list in that file, including disabled entries.
+///
+/// # Errors
+/// Returns an error when a configured path is missing or discovery fails.
 pub fn load_packs(
     paths: &[PathBuf],
 ) -> Result<(Option<PackRecognizer>, PackLoadReport), PackError> {
@@ -309,16 +357,27 @@ pub fn load_packs(
     let mut pack_names: BTreeSet<String> = BTreeSet::new();
 
     let mut files = Vec::new();
-    for path in paths {
-        collect_yaml_files(path, &mut files)?;
+    for (index, path) in paths.iter().enumerate() {
+        collect_yaml_files(path, &mut files)
+            .inspect_err(|error| error.log(Some(index + 1), None))?;
     }
     files.sort();
     files.dedup();
 
-    for file in files {
-        match load_pack_file(&file, &mut report, &mut compiled, &mut pack_names) {
+    for (index, file) in files.iter().enumerate() {
+        let file_index = index + 1;
+        match load_pack_file(
+            file,
+            file_index,
+            &mut report,
+            &mut compiled,
+            &mut pack_names,
+        ) {
             Ok(()) => {}
-            Err(e) => report.errors.push(e.to_string()),
+            Err(err) => {
+                err.log(None, Some(file_index));
+                report.errors.push(err.to_string());
+            }
         }
     }
 
@@ -390,6 +449,7 @@ fn is_skipped_pack_dir(path: &Path) -> bool {
 
 fn load_pack_file(
     path: &Path,
+    file_index: usize,
     report: &mut PackLoadReport,
     compiled: &mut Vec<CompiledPattern>,
     pack_names: &mut BTreeSet<String>,
@@ -399,13 +459,13 @@ fn load_pack_file(
         source,
     })?;
     let origin = path.display().to_string();
-    let pack = load_pack_str(&yaml, &origin)?;
+    let pack = load_pack_document(&yaml, &origin, Some(file_index))?;
     let pack_name = pack
         .name
         .clone()
         .unwrap_or_else(|| pack_name_from_origin(&origin));
 
-    compile_pack_patterns(&pack_name, &pack, report, compiled);
+    compile_pack_patterns(&pack_name, &pack, file_index, report, compiled);
     report.packs_loaded += 1;
     report.sources.push(path.to_path_buf());
     pack_names.insert(pack_name);
@@ -415,10 +475,12 @@ fn load_pack_file(
 fn compile_pack_patterns(
     pack_name: &str,
     pack: &PatternPack,
+    file_index: usize,
     report: &mut PackLoadReport,
     compiled: &mut Vec<CompiledPattern>,
 ) {
-    for pattern in &pack.patterns {
+    for (index, pattern) in pack.patterns.iter().enumerate() {
+        let pattern_index = index + 1;
         if !pattern.enabled {
             continue;
         }
@@ -427,9 +489,11 @@ fn compile_pack_patterns(
             Some("generic") => true,
             Some(other) => {
                 tracing::warn!(
-                    pack = %pack_name,
-                    pattern_id = %pattern.id,
-                    entropy = %other,
+                    component = "pattern_pack",
+                    field = "entropy",
+                    kind = "unsupported_mode",
+                    file_index,
+                    pattern_index,
                     "skipping pattern with unknown entropy mode"
                 );
                 report.patterns_skipped += 1;
@@ -444,8 +508,11 @@ fn compile_pack_patterns(
             Ok(regex) => {
                 if entropy_generic && regex.original().captures_len() < 2 {
                     tracing::warn!(
-                        pack = %pack_name,
-                        pattern_id = %pattern.id,
+                        component = "pattern_pack",
+                        field = "regex",
+                        kind = "missing_capture_group",
+                        file_index,
+                        pattern_index,
                         "skipping entropy:generic pattern without capture group 1"
                     );
                     report.patterns_skipped += 1;
@@ -458,9 +525,11 @@ fn compile_pack_patterns(
                 if let Some(group) = pattern.value_group {
                     if group == 0 || group >= regex.original().captures_len() {
                         tracing::warn!(
-                            pack = %pack_name,
-                            pattern_id = %pattern.id,
-                            value_group = group,
+                            component = "pattern_pack",
+                            field = "value_group",
+                            kind = "out_of_range",
+                            file_index,
+                            pattern_index,
                             "skipping pattern with invalid value_group"
                         );
                         report.patterns_skipped += 1;
@@ -484,9 +553,11 @@ fn compile_pack_patterns(
             }
             Err(err) => {
                 tracing::warn!(
-                    pack = %pack_name,
-                    pattern_id = %pattern.id,
-                    error = %err,
+                    component = "pattern_pack",
+                    field = "regex",
+                    kind = "invalid_regex",
+                    file_index,
+                    pattern_index,
                     "skipping pattern with invalid regex"
                 );
                 report.patterns_skipped += 1;
@@ -762,7 +833,7 @@ patterns:
         let pack = load_pack_str(SAMPLE_PACK, "sample").unwrap();
         let mut report = PackLoadReport::default();
         let mut compiled = Vec::new();
-        compile_pack_patterns("sample", &pack, &mut report, &mut compiled);
+        compile_pack_patterns("sample", &pack, 1, &mut report, &mut compiled);
         assert_eq!(report.patterns_loaded, 2);
         assert!(compiled.iter().all(|p| p.pattern_id != "disabled_thing"));
         let recognizer = PackRecognizer::from_compiled(vec!["sample".into()], compiled);
@@ -786,7 +857,7 @@ patterns:
         .unwrap();
         let mut report = PackLoadReport::default();
         let mut compiled = Vec::new();
-        compile_pack_patterns("badpack", &pack, &mut report, &mut compiled);
+        compile_pack_patterns("badpack", &pack, 1, &mut report, &mut compiled);
         assert_eq!(report.patterns_loaded, 1);
         assert_eq!(report.patterns_skipped, 1);
         assert_eq!(compiled.len(), 1);
@@ -888,7 +959,7 @@ patterns:
         let pack = load_pack_str(SAMPLE_PACK, "sample").unwrap();
         let mut report = PackLoadReport::default();
         let mut compiled = Vec::new();
-        compile_pack_patterns("sample", &pack, &mut report, &mut compiled);
+        compile_pack_patterns("sample", &pack, 1, &mut report, &mut compiled);
         let recognizer =
             PackRecognizer::from_compiled(vec!["sample".into()], compiled).with_min_score(0.5);
         let text = "user@example.com LOWCONF";
@@ -922,8 +993,8 @@ patterns:
             "pack_b",
         )
         .unwrap();
-        compile_pack_patterns("pack_a", &a, &mut report, &mut compiled);
-        compile_pack_patterns("pack_b", &b, &mut report, &mut compiled);
+        compile_pack_patterns("pack_a", &a, 1, &mut report, &mut compiled);
+        compile_pack_patterns("pack_b", &b, 2, &mut report, &mut compiled);
         let recognizer =
             PackRecognizer::from_compiled(vec!["pack_a".into(), "pack_b".into()], compiled)
                 .with_only_packs(&["pack_a".to_string()]);
@@ -935,8 +1006,8 @@ patterns:
         let keep_all = PackRecognizer::from_compiled(vec!["pack_a".into(), "pack_b".into()], {
             let mut report = PackLoadReport::default();
             let mut compiled = Vec::new();
-            compile_pack_patterns("pack_a", &a, &mut report, &mut compiled);
-            compile_pack_patterns("pack_b", &b, &mut report, &mut compiled);
+            compile_pack_patterns("pack_a", &a, 1, &mut report, &mut compiled);
+            compile_pack_patterns("pack_b", &b, 2, &mut report, &mut compiled);
             compiled
         })
         .with_only_packs(&[]);
@@ -1009,7 +1080,7 @@ patterns:
         .unwrap();
         let mut report = PackLoadReport::default();
         let mut compiled = Vec::new();
-        compile_pack_patterns("providers", &pack, &mut report, &mut compiled);
+        compile_pack_patterns("providers", &pack, 1, &mut report, &mut compiled);
         assert_eq!(report.patterns_loaded, 2);
         let recognizer = PackRecognizer::from_compiled(vec!["providers".into()], compiled);
 
@@ -1059,7 +1130,7 @@ patterns:
         .unwrap();
         let mut report = PackLoadReport::default();
         let mut compiled = Vec::new();
-        compile_pack_patterns("spans", &pack, &mut report, &mut compiled);
+        compile_pack_patterns("spans", &pack, 1, &mut report, &mut compiled);
         assert_eq!(report.patterns_loaded, 2);
         let recognizer = PackRecognizer::from_compiled(vec!["spans".into()], compiled);
 
@@ -1116,7 +1187,7 @@ patterns:
         .unwrap();
         let mut report = PackLoadReport::default();
         let mut compiled = Vec::new();
-        compile_pack_patterns("bad-entropy", &pack, &mut report, &mut compiled);
+        compile_pack_patterns("bad-entropy", &pack, 1, &mut report, &mut compiled);
         assert_eq!(report.patterns_loaded, 0);
         assert_eq!(report.patterns_skipped, 2);
         assert!(report.errors.iter().any(|e| e.contains("capture group 1")));

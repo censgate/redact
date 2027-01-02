@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use redact_core::AnalyzerEngine;
-use redact_ner::{IdentityNerOptions, IdentityRecognizer};
+use redact_ner::{IdentityNerError, IdentityNerOptions, IdentityRecognizer};
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 use crate::audit::{build_with_metrics, AuditDispatcher};
 use crate::auth::{build_authenticator, Authenticator};
-use crate::config::{ConfigHandle, ResolvedConfig, VaultBackend};
-use crate::packs::load_packs;
+use crate::config::{AuditExport, ConfigError, ConfigHandle, ResolvedConfig, VaultBackend};
+use crate::packs::{load_packs, PackError};
 use crate::proxy::ProviderClient;
 use crate::redact::token::Dek;
 use crate::routes::{create_router, AppState};
@@ -26,6 +26,43 @@ use crate::vault::{build_store, TokenMapStore};
 pub struct GatewayServer {
     config: ConfigHandle,
     state: AppState,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("kind={kind} component={component} setting={setting}: {reason}")]
+struct StartupFailure {
+    kind: &'static str,
+    component: &'static str,
+    setting: &'static str,
+    reason: &'static str,
+}
+
+impl StartupFailure {
+    const fn new(
+        kind: &'static str,
+        component: &'static str,
+        setting: &'static str,
+        reason: &'static str,
+    ) -> Self {
+        Self {
+            kind,
+            component,
+            setting,
+            reason,
+        }
+    }
+}
+
+/// Describe a gateway initialization failure without rendering its source chain.
+pub fn startup_failure_diagnostic(error: &anyhow::Error) -> String {
+    if let Some(failure) = error.downcast_ref::<StartupFailure>() {
+        return failure.to_string();
+    }
+    if let Some(config) = error.downcast_ref::<ConfigError>() {
+        return format!("component=gateway {}", config.startup_diagnostic());
+    }
+    "kind=initialization_failed component=gateway operation=serve: could not initialize the gateway"
+        .into()
 }
 
 /// One line per shard with its ID and commitment, for the operator to install.
@@ -183,39 +220,76 @@ impl GatewayServer {
             None => Arc::new(build_engine(&config)?),
         };
 
-        let dek = build_dek(&config)?;
+        let dek = build_dek(&config).context(StartupFailure::new(
+            "initialization_failed",
+            "token_map",
+            "vault.data_encryption_key",
+            "could not initialize the token sealing key",
+        ))?;
 
         let tokens: Arc<dyn TokenMapStore> = if let Some(settings) = &config.vault.indexed {
-            let source = indexed_source(&config).await?;
+            let source = indexed_source(&config).await.context(StartupFailure::new(
+                "initialization_failed",
+                "token_map",
+                "vault.backend",
+                "could not initialize the token store source",
+            ))?;
             Arc::new(
                 crate::vault::indexed::build(settings, source, dek.clone(), config.vault.ttl_secs)
                     .await
-                    .context("could not validate indexed token-store generation")?,
+                    .context(StartupFailure::new(
+                        "validation_failed",
+                        "token_map",
+                        "vault.indexed",
+                        "could not validate the indexed token store generation",
+                    ))?,
             )
         } else {
-            build_store(&config.vault)
-                .await
-                .context("could not initialize the token map backend")?
+            build_store(&config.vault).await.map_err(|error| {
+                let diagnostic = StartupFailure::new(
+                    error.kind(),
+                    "token_map",
+                    "vault.backend",
+                    "could not initialize the configured token map backend",
+                );
+                anyhow::Error::new(error).context(diagnostic)
+            })?
         };
         if tokens.backend_name() != "off" {
             if let Err(err) = tokens.health().await {
                 // Startup continues so a transient outage does not prevent the
                 // gateway from booting; fail-closed profiles reject at request
                 // time instead.
-                warn!(error = %err, backend = tokens.backend_name(), "token map backend is not reachable");
+                warn!(
+                    component = "token_map",
+                    operation = "health",
+                    kind = err.kind(),
+                    backend = tokens.backend_name(),
+                    "token map backend is not reachable"
+                );
             }
         }
 
-        let authenticator = build_authenticator(&config.auth)
-            .await
-            .context("could not initialize inbound authentication")?;
+        let authenticator =
+            build_authenticator(&config.auth)
+                .await
+                .context(StartupFailure::new(
+                    "initialization_failed",
+                    "authentication",
+                    "auth.mode",
+                    "could not initialize the configured authentication provider",
+                ))?;
 
         let telemetry = match telemetry {
             Some(telemetry) => telemetry,
-            None => Arc::new(
-                crate::telemetry::init(&config.telemetry)
-                    .context("could not initialize telemetry")?,
-            ),
+            None => Arc::new(crate::telemetry::init(&config.telemetry).context(
+                StartupFailure::new(
+                    "initialization_failed",
+                    "telemetry",
+                    "telemetry",
+                    "could not initialize telemetry",
+                ),
+            )?),
         };
 
         let audit = Arc::new(
@@ -224,11 +298,36 @@ impl GatewayServer {
                 telemetry.logger_provider(),
                 Some(telemetry.metrics().clone()),
             )
-            .context("could not initialize audit emission")?,
+            .map_err(|error| {
+                let (setting, reason) = match config.audit.export {
+                    AuditExport::File => (
+                        "audit.file_path",
+                        "could not open the configured audit file",
+                    ),
+                    AuditExport::Otlp => (
+                        "audit.export",
+                        "OTLP audit requires an OpenTelemetry logger provider",
+                    ),
+                    AuditExport::Ledger => {
+                        ("audit.ledger", "could not initialize the audit ledger")
+                    }
+                    AuditExport::Off | AuditExport::Stdout => (
+                        "audit.export",
+                        "could not initialize the configured audit sink",
+                    ),
+                };
+                let diagnostic = StartupFailure::new(error.kind(), "audit", setting, reason);
+                anyhow::Error::new(error).context(diagnostic)
+            })?,
         );
 
-        let provider = ProviderClient::from_settings(&config.provider)
-            .context("could not build the provider client")?;
+        let provider =
+            ProviderClient::from_settings(&config.provider).context(StartupFailure::new(
+                "initialization_failed",
+                "provider",
+                "provider",
+                "could not build the configured provider client",
+            ))?;
 
         let redact_parallelism = std::thread::available_parallelism()
             .map(usize::from)
@@ -293,7 +392,11 @@ impl GatewayServer {
         let config = self.config.load();
         let router = create_router(self.state.clone());
         if config.server.enable_http_trace {
-            router.layer(TraceLayer::new_for_http())
+            router.layer(
+                TraceLayer::new_for_http().make_span_with(|_: &axum::http::Request<_>| {
+                    tracing::debug_span!("http_request")
+                }),
+            )
         } else {
             router
         }
@@ -308,12 +411,14 @@ impl GatewayServer {
 
         let listener = tokio::net::TcpListener::bind(&address)
             .await
-            .with_context(|| format!("could not bind {address}"))?;
+            .map_err(|err| {
+                let kind = err.kind();
+                anyhow::Error::new(err).context(format!(
+                    "kind={kind:?} component=listener settings=server.host,server.port: could not bind the configured listener"
+                ))
+            })?;
 
         info!(
-            address = %address,
-            upstream = %config.provider.base_url,
-            profile = %config.policy.default_profile,
             auth = config.auth.mode.as_str(),
             token_map = config.vault.backend.as_str(),
             audit = config.audit.export.as_str(),
@@ -324,12 +429,22 @@ impl GatewayServer {
         let result = axum::serve(listener, router)
             .with_graceful_shutdown(shutdown_signal())
             .await
-            .context("server error");
+            .context("kind=serve_failed component=listener operation=serve: gateway could not serve requests");
 
         match tokio::time::timeout(std::time::Duration::from_secs(15), audit.shutdown()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => warn!(error = %err, "audit dispatcher did not shut down cleanly"),
-            Err(_) => warn!("audit drain timed out; pending records may be lost"),
+            Ok(Err(err)) => warn!(
+                component = "audit",
+                operation = "shutdown",
+                kind = err.kind(),
+                "audit dispatcher did not shut down cleanly"
+            ),
+            Err(_) => warn!(
+                component = "audit",
+                operation = "shutdown",
+                kind = "timeout",
+                "audit drain timed out; pending records may be lost"
+            ),
         }
         self.state.telemetry.shutdown();
         result
@@ -345,8 +460,23 @@ fn build_engine(config: &ResolvedConfig) -> Result<AnalyzerEngine> {
     };
 
     if !config.packs.paths.is_empty() {
-        let (recognizer, report) =
-            load_packs(&config.packs.paths).context("could not load pattern packs")?;
+        let (recognizer, report) = load_packs(&config.packs.paths).map_err(|error| {
+            let (kind, reason) = match &error {
+                PackError::PathNotFound(_) => {
+                    ("missing", "a configured pattern pack path does not exist")
+                }
+                PackError::Io { .. } => ("io", "a configured pattern pack path could not be read"),
+                PackError::Parse { .. } => {
+                    ("parse", "a configured pattern pack could not be parsed")
+                }
+            };
+            anyhow::Error::new(error).context(StartupFailure::new(
+                kind,
+                "pattern_pack",
+                "packs.paths",
+                reason,
+            ))
+        })?;
         match recognizer {
             Some(recognizer) => {
                 info!(
@@ -360,12 +490,11 @@ fn build_engine(config: &ResolvedConfig) -> Result<AnalyzerEngine> {
                     .add_recognizer(Arc::new(recognizer));
             }
             None => warn!(
-                paths = ?config.packs.paths,
+                component = "pattern_pack",
+                setting = "packs.paths",
+                kind = "no_usable_patterns",
                 "pattern pack paths matched no usable patterns"
             ),
-        }
-        for error in &report.errors {
-            warn!(error = %error, "pattern pack problem");
         }
     }
 
@@ -373,7 +502,21 @@ fn build_engine(config: &ResolvedConfig) -> Result<AnalyzerEngine> {
         model_path: config.ner.model_path.clone(),
         required: config.ner.required,
     })
-    .context("could not initialize the identity recognizer")?;
+    .map_err(|error| {
+        let (kind, reason) = match error.downcast_ref::<IdentityNerError>() {
+            Some(IdentityNerError::ModelPathRequired) => {
+                ("missing", "a required NER model path is not configured")
+            }
+            Some(IdentityNerError::ModelMissing) => {
+                ("missing", "the configured NER model does not exist")
+            }
+            Some(IdentityNerError::ModelUnavailable) | None => (
+                "load_failed",
+                "the configured NER model or tokenizer could not be loaded",
+            ),
+        };
+        error.context(StartupFailure::new(kind, "ner", "ner.model_path", reason))
+    })?;
     info!(
         ner = identity.ner_available(),
         required = config.ner.required,
@@ -384,9 +527,13 @@ fn build_engine(config: &ResolvedConfig) -> Result<AnalyzerEngine> {
         .add_recognizer(Arc::new(identity));
 
     if config.packs.disable_builtin && engine.recognizer_registry().recognizers().is_empty() {
-        anyhow::bail!(
-            "built-in patterns are disabled and no pattern packs were loaded, so nothing would be detected"
-        );
+        return Err(StartupFailure::new(
+            "no_usable_patterns",
+            "pattern_pack",
+            "packs.paths",
+            "built-in patterns are disabled and no pattern packs were loaded",
+        )
+        .into());
     }
 
     Ok(engine)
@@ -592,10 +739,9 @@ mod tests {
             Ok(_) => panic!("expected startup to fail"),
             Err(err) => err,
         };
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("CENSGATE_NER_REQUIRED") || msg.contains("identity recognizer"),
-            "unexpected error: {msg}"
+        assert_eq!(
+            startup_failure_diagnostic(&err),
+            "kind=missing component=ner setting=ner.model_path: a required NER model path is not configured"
         );
     }
 

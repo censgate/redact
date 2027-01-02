@@ -47,6 +47,16 @@ pub enum AuditError {
     ShutDown,
 }
 
+impl AuditError {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Sink(_) => "sink",
+            Self::Config(_) => "configuration",
+            Self::ShutDown => "shut_down",
+        }
+    }
+}
+
 /// High-level outcome recorded on an audit event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -523,10 +533,11 @@ async fn run_worker(
         }
         tokio::select! {
             Some(result) = pending.next(), if !pending.is_empty() => {
+                let result: Result<(), AuditError> = result;
                 if let Err(err) = result {
                     let count = dropped.record();
                     if count == 1 || count.is_multiple_of(100) {
-                        tracing::warn!(error = %err, sink = sink.name(), dropped = count, "audit emit failed");
+                        tracing::warn!(component = "audit", operation = "emit", kind = err.kind(), sink = sink.name(), dropped = count, "audit emit failed");
                     }
                     failure = Some(err);
                 }
