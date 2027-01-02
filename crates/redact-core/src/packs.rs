@@ -57,6 +57,10 @@ pub enum PackError {
     },
 }
 
+/// The loader once lived in the gateway. Its warnings keep that name, so that a log
+/// filter for the gateway still shows them.
+const LOG_TARGET: &str = "redact_gateway::packs";
+
 impl PackError {
     fn log(&self, path_index: Option<usize>, file_index: Option<usize>) {
         let (kind, message) = match self {
@@ -65,6 +69,7 @@ impl PackError {
             Self::Parse { .. } => return,
         };
         tracing::warn!(
+            target: LOG_TARGET,
             component = "pattern_pack",
             setting = "packs.paths",
             kind,
@@ -306,6 +311,7 @@ fn load_pack_document(
     let mut pack: PatternPack = serde_norway::from_str(yaml).map_err(|err| {
         let location = err.location();
         tracing::warn!(
+            target: LOG_TARGET,
             component = "pattern_pack",
             setting = "packs.paths",
             kind = "parse",
@@ -713,6 +719,7 @@ fn compile_pack_patterns(
             Some("generic") => true,
             Some(other) => {
                 tracing::warn!(
+                    target: LOG_TARGET,
                     component = "pattern_pack",
                     field = "entropy",
                     kind = "unsupported_mode",
@@ -732,6 +739,7 @@ fn compile_pack_patterns(
             Ok(regex) => {
                 if entropy_generic && regex.original().captures_len() < 2 {
                     tracing::warn!(
+                        target: LOG_TARGET,
                         component = "pattern_pack",
                         field = "regex",
                         kind = "missing_capture_group",
@@ -749,6 +757,7 @@ fn compile_pack_patterns(
                 if let Some(group) = pattern.value_group {
                     if group == 0 || group >= regex.original().captures_len() {
                         tracing::warn!(
+                            target: LOG_TARGET,
                             component = "pattern_pack",
                             field = "value_group",
                             kind = "out_of_range",
@@ -777,6 +786,7 @@ fn compile_pack_patterns(
             }
             Err(err) => {
                 tracing::warn!(
+                    target: LOG_TARGET,
                     component = "pattern_pack",
                     field = "regex",
                     kind = "invalid_regex",

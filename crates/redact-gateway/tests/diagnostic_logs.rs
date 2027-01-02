@@ -133,6 +133,41 @@ fn pack_and_ner_diagnostics_omit_values() {
     assert!(!output.contains("planted-"), "{output}");
 }
 
+#[test]
+fn a_log_filter_for_the_gateway_shows_pack_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let pack = dir.path().join("bad.yaml");
+    std::fs::write(
+        &pack,
+        "patterns:\n  - {id: a, regex: '(', enabled: true}\n  - {id: b, regex: 'b', enabled: true, entropy: other}\n  - {id: c, regex: 'c', enabled: true, entropy: generic}\n  - {id: d, regex: 'd', enabled: true, value_group: 9}\n",
+    )
+    .unwrap();
+    let unreadable = dir.path().join("worse.yaml");
+    std::fs::write(&unreadable, "patterns: [").unwrap();
+    let logs = LogBuffer::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_env_filter("redact_gateway=warn")
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        load_packs(&[pack, unreadable]).unwrap();
+        load_packs(&[dir.path().join("missing.yaml")]).unwrap_err();
+    });
+    let output = logs.contents();
+    for kind in [
+        "invalid_regex",
+        "unsupported_mode",
+        "missing_capture_group",
+        "out_of_range",
+        "parse",
+        "missing",
+    ] {
+        assert!(output.contains(&format!("kind=\"{kind}\"")), "{output}");
+    }
+}
+
 fn gateway_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_redact-gateway"));
     command
