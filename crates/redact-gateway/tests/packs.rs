@@ -627,6 +627,19 @@ fn infrastructure_links_are_found_inside_json_and_other_links() {
 }
 
 #[test]
+fn legacy_vault_batch_tokens_can_carry_long_metadata() {
+    let pack = infrastructure_pack();
+    let token = |body_len| format!("b.{}==.aB3dE", "aB3d".repeat(2049).split_at(body_len).0);
+    for body_len in [512, 8191, 8192] {
+        let secret = token(body_len);
+        let input = format!("export VAULT_TOKEN='{secret}'");
+        assert_infrastructure_span(&pack, "HASHICORP_VAULT_TOKEN", &input, &secret);
+    }
+    let overlong = token(8193);
+    assert!(pack.analyze(&overlong, "en").expect("analyze").is_empty());
+}
+
+#[test]
 fn infrastructure_credentials_are_found_whole() {
     let pack = infrastructure_pack();
     for (kind, secret, text) in infrastructure_samples() {

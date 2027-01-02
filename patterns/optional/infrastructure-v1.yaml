@@ -84,7 +84,7 @@ patterns:
   - id: "opt_vault_legacy_batch_token"
     name: "Vault or OpenBao batch token without the hv prefix"
     entity_type: "HASHICORP_VAULT_TOKEN"
-    regex: '(?:^|[^A-Za-z0-9_.-])(b\.[A-Za-z0-9_-]{90,500}={0,2}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_=(.-]|\.(?:[%,;&)"''`\]}>*\\<]|\s|$)|$)'
+    regex: '(?:^|[^A-Za-z0-9_.-])(b\.[A-Za-z0-9_-]{90,8192}={0,2}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_=(.-]|\.(?:[%,;&)"''`\]}>*\\<]|\s|$)|$)'
     value_group: 1
     confidence: 0.90
     enabled: true
