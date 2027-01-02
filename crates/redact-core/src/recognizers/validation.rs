@@ -55,16 +55,25 @@ pub fn validate_database_url(value: &str) -> f32 {
             .iter()
             .any(|name| text.contains(name))
     };
-    // Behind the place: the query, and what some drivers take instead of one.
-    // An encoded part may hold any name.
-    let more = place.contains('%')
-        || place
-            .find(['?', '&', ';', '='])
-            .is_some_and(|at| names_a_secret(&place[at..]))
-        || place
-            .split(['?', '&', ';', '/'])
-            .filter_map(|part| part.split_once('='))
-            .any(|(name, _)| names_a_secret(name));
+    let more = place
+        .splitn(2, '?')
+        .flat_map(|part| part.split(['&', ';']))
+        .filter_map(|part| part.split_once('='))
+        .any(|(name, value)| {
+            name.contains('%')
+                || names_a_secret(name)
+                || (name.eq_ignore_ascii_case("options")
+                    || name.eq_ignore_ascii_case("authMechanismProperties"))
+                    && value
+                        .to_ascii_lowercase()
+                        .replace("%20", " ")
+                        .replace("%2c", ",")
+                        .replace("%3d", "=")
+                        .replace("%3a", ":")
+                        .split([',', '+', ' '])
+                        .filter_map(|option| option.split_once(['=', ':']))
+                        .any(|(name, _)| name.contains('%') || names_a_secret(name))
+        });
     if is_placeholder(password) && !more {
         0.0
     } else {
@@ -91,10 +100,19 @@ fn is_placeholder(password: &str) -> bool {
                 )
             })
     });
-    let capitals = password.chars().all(|c| c.is_ascii_uppercase() || c == '_')
-        && password
-            .split('_')
-            .any(|word| matches!(word, "PASSWORD" | "PASSWD" | "PASS" | "PWD"));
+    let capitals = matches!(
+        password,
+        "PASSWORD"
+            | "PASSWD"
+            | "PASS"
+            | "PWD"
+            | "DB_PASSWORD"
+            | "DB_PASS"
+            | "DATABASE_PASSWORD"
+            | "YOUR_PASSWORD"
+            | "MY_PASSWORD"
+            | "USER_PASSWORD"
+    );
     // In a shell, what follows a `-` in `${DB_PASSWORD-…}` is a default.
     shell
         || capitals
@@ -565,6 +583,26 @@ pub fn validate_ip_address(value: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uppercase_password_with_a_placeholder_word_is_still_a_secret() {
+        let password = ["PINE", "PASS", "QUARTZ"].join("_");
+        let link = format!("postgres://app:{password}@db/app");
+        assert_eq!(validate_database_url(&link), 1.0);
+    }
+
+    #[test]
+    fn ordinary_database_parameter_values_are_not_secret_names() {
+        let link = "postgres://app:$DB_PASSWORD@db/app";
+        for param in [
+            "application_name=compass",
+            "application_name=comp%61ss",
+            "application_name=compass?password=unchanged",
+            "options=application_name%3Dcompass",
+        ] {
+            assert_eq!(validate_database_url(&format!("{link}?{param}")), 0.0);
+        }
+    }
 
     #[test]
     fn a_database_link_without_a_password_is_no_secret() {

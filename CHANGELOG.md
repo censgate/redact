@@ -25,9 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pack loader moved from `redact-gateway` to `redact-core`, behind the feature
   `packs`, which is off by default. `redact_gateway::packs` still works.
 - `redact-cli` no longer depends on `redact-ner`, which it never used.
-- A database link whose password is a variable or a placeholder, such as
-  `postgres://app:${DB_PASSWORD}@db/app`, is no longer a `DATABASE_CONNECTION_STRING`.
-  It still is one when a default inside the variable or the query may hold a secret.
+- The compiled `DATABASE_CONNECTION_STRING` rule skips a database link whose password
+  is a variable or placeholder, such as `postgres://app:${DB_PASSWORD}@db/app`, unless
+  a default inside the variable or the query may hold a secret. A loaded pack's own
+  rule can still report those links.
 
 ### Fixed
 

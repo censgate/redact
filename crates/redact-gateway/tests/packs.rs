@@ -578,6 +578,47 @@ fn infrastructure_credentials_are_found_whole() {
     }
 }
 
+#[test]
+fn overlong_infrastructure_credentials_are_not_partially_matched() {
+    let pack = infrastructure_pack();
+    let tail = "A".repeat(1024);
+    let path_tail = format!("/{tail}");
+    let encoded_tail = format!("%41{tail}");
+    for (kind, secret, text) in infrastructure_samples() {
+        let start = text.find(&secret).expect("the sample holds its secret");
+        let extra = match kind {
+            "TEAMS_WEBHOOK" => Some(path_tail.as_str()),
+            "DISCORD_WEBHOOK" => Some(encoded_tail.as_str()),
+            "AZURE_ACCESS_KEY" if secret.ends_with("%3D%3D") => Some(encoded_tail.as_str()),
+            _ => None,
+        };
+        for suffix in std::iter::once(tail.as_str()).chain(extra) {
+            let original_end = start + secret.len();
+            let end = original_end + suffix.len();
+            let mut extended = text.clone();
+            extended.insert_str(original_end, suffix);
+            let hits = pack.analyze(&extended, "en").expect("analyze");
+            assert!(
+                hits.iter().any(|hit| hit.start <= start && hit.end >= end)
+                    || hits.iter().all(|hit| hit.end <= start || hit.start >= end),
+                "{kind} partially matched an overlong credential: {hits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn discord_webhook_matches_the_full_200_character_token() {
+    let pack = infrastructure_pack();
+    let id = "1234567890".repeat(2);
+    let token = format!("{}-", "A".repeat(199));
+    let link = format!("https://discord.com/api/webhooks/{id}/{token}");
+    let hits = pack.analyze(&format!("`{link}`"), "en").expect("analyze");
+    assert!(hits
+        .iter()
+        .any(|hit| hit.text.as_deref() == Some(link.as_str())));
+}
+
 /// The delimiter after one credential is also the one before the next.
 #[test]
 fn infrastructure_credentials_side_by_side_are_all_found() {

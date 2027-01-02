@@ -183,7 +183,7 @@ patterns:
   - id: "opt_azure_function_key"
     name: "Azure Functions key"
     entity_type: "AZURE_ACCESS_KEY"
-    regex: '(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{44}AzFu[A-Za-z0-9_-]{5}[AQgw](?:==|%3[Dd]%3[Dd]))(?:[^A-Za-z0-9_=-]|$)'
+    regex: '(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{44}AzFu[A-Za-z0-9_-]{5}[AQgw](?:==|%3[Dd]%3[Dd]))(?:[^A-Za-z0-9_%=-]|$)'
     value_group: 1
     confidence: 0.98
     enabled: true
@@ -223,13 +223,15 @@ patterns:
   - id: "opt_teams_webhook"
     name: "Microsoft Teams connector webhook"
     entity_type: "TEAMS_WEBHOOK"
-    regex: '(?i)https://[a-z0-9-]+\.webhook\.office\.com/webhookb2/[a-f0-9-]{36}@[a-f0-9-]{36}/IncomingWebhook/[a-z0-9]{32}/[a-f0-9-]{36}(?:/[A-Za-z0-9_-]+)?'
+    regex: '(?i)(https://[a-z0-9-]{1,63}\.webhook\.office\.com/webhookb2/[a-f0-9-]{36}@[a-f0-9-]{36}/IncomingWebhook/[a-z0-9]{32}/[a-f0-9-]{36}(?:/[A-Za-z0-9_-]{1,256})?)(?:[^A-Za-z0-9_/%-]|$)'
+    value_group: 1
     confidence: 0.95
     enabled: true
 
   - id: "opt_discord_webhook"
     name: "Discord webhook"
     entity_type: "DISCORD_WEBHOOK"
-    regex: '(?i)https://(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,80}'
+    regex: '(?i)(https://(?:[a-z]{1,63}\.)?discord(?:app)?\.com/api/(?:v[0-9]{1,10}/)?webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,200})(?:[^A-Za-z0-9_%-]|$)'
+    value_group: 1
     confidence: 0.95
     enabled: true
