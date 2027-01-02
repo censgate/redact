@@ -353,12 +353,18 @@ const RULE_SETTINGS: &[&str] = &[
 
 /// Load packs for a caller that has to know that every rule is there.
 ///
-/// Like [`load_packs`], with one recognizer for each file, but nothing is
-/// skipped: a rule that doesn't compile, a rule with a setting that is not known
-/// (a typing mistake would change what it matches), one whose settings or value
-/// group would leave a value in the text, a file without an enabled rule and a
-/// directory without a pack are errors. Each file is read once, so what was checked
-/// is what runs.
+/// Like [`load_packs`], with one recognizer for each file, but no enabled rule
+/// is silently skipped. An enabled rule that doesn't compile, unknown rule
+/// settings, conflicting capture settings, possibly empty or repeated value
+/// groups, files without enabled rules, and directories without packs are errors.
+/// A consuming suffix after the value
+/// requires a bounded regex and takes at most four bytes, unless the regex
+/// requires a line or text start and neither the value nor its suffix can consume
+/// a line break. Each file is read once, so what was checked is what runs.
+///
+/// These checks do not prove coverage or search cost. Keep a shared delimiter
+/// outside the value group (`(?:^|%)([A-Z]{4}%)` can miss the next value), and bound
+/// repetitions, including optional tails (`(X[^\n]*Z|X)` can rescan a long line).
 ///
 /// # Errors
 /// Returns the first problem found. It names the file and the rule.
@@ -421,7 +427,9 @@ fn check_rules(file: &Path, yaml: &str) -> Result<(), PackError> {
             return Err(problem(&format!("unknown setting `{setting}`")));
         }
         let value_group = rule.get("value_group").filter(|v| !v.is_null());
-        let entropy = rule.get("entropy").filter(|v| !v.is_null());
+        let entropy = rule
+            .get("entropy")
+            .filter(|v| !v.is_null() && v.as_str() != Some(""));
         // An entropy rule always takes the first group.
         let group = match (value_group, entropy) {
             (Some(_), Some(_)) => {
@@ -485,25 +493,47 @@ fn may_be_empty(regex: &str, group: u64) -> bool {
 /// The search starts again behind a value only if no more than a delimiter follows
 /// it and the match has a longest length, and a repeated group gives its last value.
 fn may_hide_the_next(regex: &str, group: u64) -> bool {
-    use regex_syntax::hir::{Hir, HirKind};
-    /// The most bytes of a match behind the group: `None` if the group isn't in here,
-    /// and `Some(None)` if there is no limit.
-    fn behind(hir: &Hir, group: u64) -> Option<Option<usize>> {
+    use regex_syntax::hir::{Class, Hir, HirKind, Look};
+    fn can_consume(hir: &Hir, ch: u8) -> bool {
         match hir.kind() {
-            HirKind::Capture(capture) if u64::from(capture.index) == group => Some(Some(0)),
-            HirKind::Capture(capture) => behind(&capture.sub, group),
-            HirKind::Repetition(repeat) => {
-                behind(&repeat.sub, group).map(|most| most.filter(|_| repeat.max == Some(1)))
+            HirKind::Literal(literal) => literal.0.contains(&ch),
+            HirKind::Class(Class::Bytes(class)) => class
+                .iter()
+                .any(|range| (range.start()..=range.end()).contains(&ch)),
+            HirKind::Class(Class::Unicode(class)) => class
+                .iter()
+                .any(|range| (range.start()..=range.end()).contains(&char::from(ch))),
+            kind => kind.subs().iter().any(|sub| can_consume(sub, ch)),
+        }
+    }
+    /// The most bytes of a match behind the group: `None` if the group isn't in here,
+    /// and `Some(None)` if there is no limit. In anchored mode, count only line
+    /// breaks, treating a possible line break in the group or suffix as unbounded.
+    fn behind(hir: &Hir, group: u64, anchor: Option<Look>) -> Option<Option<usize>> {
+        let crosses_line = |part| {
+            can_consume(part, b'\n')
+                || (anchor == Some(Look::StartCRLF) && can_consume(part, b'\r'))
+        };
+        match hir.kind() {
+            HirKind::Capture(capture) if u64::from(capture.index) == group => {
+                Some((anchor.is_none() || !crosses_line(&capture.sub)).then_some(0))
             }
+            HirKind::Capture(capture) => behind(&capture.sub, group, anchor),
+            HirKind::Repetition(repeat) => behind(&repeat.sub, group, anchor)
+                .map(|most| most.filter(|_| repeat.max == Some(1))),
             HirKind::Concat(parts) => parts.iter().enumerate().find_map(|(at, part)| {
-                let inside = behind(part, group)?;
+                let inside = behind(part, group, anchor)?;
                 Some(parts[at + 1..].iter().fold(inside, |sum, next| {
-                    sum?.checked_add(next.properties().maximum_len()?)
+                    if anchor.is_some() {
+                        sum.filter(|_| !crosses_line(next))
+                    } else {
+                        sum?.checked_add(next.properties().maximum_len()?)
+                    }
                 }))
             }),
             HirKind::Alternation(parts) => parts
                 .iter()
-                .filter_map(|part| behind(part, group))
+                .filter_map(|part| behind(part, group, anchor))
                 .reduce(|a, b| Some(a?.max(b?))),
             _ => None,
         }
@@ -514,7 +544,14 @@ fn may_hide_the_next(regex: &str, group: u64) -> bool {
     let Ok(hir) = regex_syntax::parse(regex) else {
         return false;
     };
-    match behind(&hir, group) {
+    let prefix = hir.properties().look_set_prefix();
+    if [Look::Start, Look::StartLF, Look::StartCRLF]
+        .into_iter()
+        .any(|anchor| prefix.contains(anchor) && behind(&hir, group, Some(anchor)) == Some(Some(0)))
+    {
+        return false;
+    }
+    match behind(&hir, group, None) {
         Some(Some(0)) | None => false,
         Some(Some(most)) => most > SHARED_DELIMITER || hir.properties().maximum_len().is_none(),
         Some(None) => true,

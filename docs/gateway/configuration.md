@@ -321,11 +321,19 @@ expose capture group 1 (the value) and go through
 the keyword / denylist / exclusion checks. Other rules keep the full
 match unless they set `value_group`.
 
-With `value_group`, a rule may take the delimiter after its value. If at most 4 bytes
-of the match follow the value, the next search starts right behind it, so a second
-value there is found too. That needs a rule with a longest length: write `{1,500}`
-instead of `+` or `*`. The command line program refuses a rule that could miss the
-second value.
+The command line loader rejects unknown rule settings, conflicting capture settings,
+enabled rules that don't compile, and selected value groups that may be unset, empty,
+or repeated. A supplied path must contain at least one pack, and each pack must have
+an enabled rule.
+It also rejects a consuming suffix after the value unless the regex has a finite
+maximum length and the suffix takes at most 4 bytes, or the regex requires a line
+or text start and neither the value nor its suffix can consume a line break.
+
+These checks do not prove that a rule finds every value or searches quickly.
+Keep a shared delimiter outside the value group: `(?:^|%)([A-Z]{4}%)` can miss
+the next value because it takes the `%` that the next match needs. Bound
+repetitions (for example `{1,500}` instead of `+`), including optional tails:
+`(X[^\n]*Z|X)` can repeatedly search the rest of a long line for `Z`.
 
 ### Opt-in long-tail pack
 
