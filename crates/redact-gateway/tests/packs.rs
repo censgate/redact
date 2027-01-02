@@ -1030,6 +1030,9 @@ fn strict_pack_accepts_line_anchored_values_with_horizontal_suffixes() {
     let path = dir.path().join("line.yaml");
     for (regex, accepts) in [
         (r"(?m)^secret=([A-Z]+)[ \t]*$", true),
+        (r"(?m)^secret=([A-Z]+).*$", true),
+        (r"(?mR)^secret=([A-Z]+)[ \t]*$", true),
+        (r"(?mR)^secret=([A-Z]+)[ \r]*$", false),
         (r"(?m)^secret=([A-Z]+)\s*$", false),
         (r"(?m)^.*\nsecret=([A-Z]+)[ \t]*$", false),
     ] {
