@@ -359,8 +359,8 @@ const RULE_SETTINGS: &[&str] = &[
 /// groups, files without enabled rules, and directories without packs are errors.
 /// A consuming suffix after the value
 /// requires a bounded regex and takes at most four bytes, unless the regex
-/// requires a line or text start and neither the value nor its suffix can consume
-/// a line break. Each file is read once, so what was checked is what runs.
+/// requires a line or text start and no part of it can consume a line break.
+/// Each file is read once, so what was checked is what runs.
 ///
 /// These checks do not prove coverage or search cost. Keep a shared delimiter
 /// outside the value group (`(?:^|%)([A-Z]{4}%)` can miss the next value), and bound
@@ -507,33 +507,25 @@ fn may_hide_the_next(regex: &str, group: u64) -> bool {
         }
     }
     /// The most bytes of a match behind the group: `None` if the group isn't in here,
-    /// and `Some(None)` if there is no limit. In anchored mode, count only line
-    /// breaks, treating a possible line break in the group or suffix as unbounded.
-    fn behind(hir: &Hir, group: u64, anchor: Option<Look>) -> Option<Option<usize>> {
-        let crosses_line = |part| {
-            can_consume(part, b'\n')
-                || (anchor == Some(Look::StartCRLF) && can_consume(part, b'\r'))
-        };
+    /// and `Some(None)` if there is no limit or the group can repeat.
+    fn behind(hir: &Hir, group: u64, single_line: bool) -> Option<Option<usize>> {
         match hir.kind() {
-            HirKind::Capture(capture) if u64::from(capture.index) == group => {
-                Some((anchor.is_none() || !crosses_line(&capture.sub)).then_some(0))
-            }
-            HirKind::Capture(capture) => behind(&capture.sub, group, anchor),
-            HirKind::Repetition(repeat) => behind(&repeat.sub, group, anchor)
+            HirKind::Capture(capture) if u64::from(capture.index) == group => Some(Some(0)),
+            HirKind::Capture(capture) => behind(&capture.sub, group, single_line),
+            HirKind::Repetition(repeat) => behind(&repeat.sub, group, single_line)
                 .map(|most| most.filter(|_| repeat.max == Some(1))),
             HirKind::Concat(parts) => parts.iter().enumerate().find_map(|(at, part)| {
-                let inside = behind(part, group, anchor)?;
+                let inside = behind(part, group, single_line)?;
+                if single_line {
+                    return Some(inside);
+                }
                 Some(parts[at + 1..].iter().fold(inside, |sum, next| {
-                    if anchor.is_some() {
-                        sum.filter(|_| !crosses_line(next))
-                    } else {
-                        sum?.checked_add(next.properties().maximum_len()?)
-                    }
+                    sum?.checked_add(next.properties().maximum_len()?)
                 }))
             }),
             HirKind::Alternation(parts) => parts
                 .iter()
-                .filter_map(|part| behind(part, group, anchor))
+                .filter_map(|part| behind(part, group, single_line))
                 .reduce(|a, b| Some(a?.max(b?))),
             _ => None,
         }
@@ -545,13 +537,12 @@ fn may_hide_the_next(regex: &str, group: u64) -> bool {
         return false;
     };
     let prefix = hir.properties().look_set_prefix();
-    if [Look::Start, Look::StartLF, Look::StartCRLF]
+    let single_line = [Look::Start, Look::StartLF, Look::StartCRLF]
         .into_iter()
-        .any(|anchor| prefix.contains(anchor) && behind(&hir, group, Some(anchor)) == Some(Some(0)))
-    {
-        return false;
-    }
-    match behind(&hir, group, None) {
+        .any(|anchor| prefix.contains(anchor))
+        && !can_consume(&hir, b'\n')
+        && !can_consume(&hir, b'\r');
+    match behind(&hir, group, single_line) {
         Some(Some(0)) | None => false,
         Some(Some(most)) => most > SHARED_DELIMITER || hir.properties().maximum_len().is_none(),
         Some(None) => true,

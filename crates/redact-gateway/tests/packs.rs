@@ -796,8 +796,12 @@ fn shipped_rules_load_and_search_hostile_text_below_quadratic_time() {
 fn strict_pack_accepts_line_anchored_values_with_horizontal_suffixes() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("line.yaml");
-    for (suffix, accepts) in [(r"[ \t]*$", true), (r"\s*$", false)] {
-        std::fs::write(&path, format!("patterns:\n  - id: line_secret\n    regex: '(?m)^secret=([A-Z]+){suffix}'\n    value_group: 1\n    entropy: ''\n")).expect("write pack");
+    for (regex, accepts) in [
+        (r"(?m)^secret=([A-Z]+)[ \t]*$", true),
+        (r"(?m)^secret=([A-Z]+)\s*$", false),
+        (r"(?m)^.*\nsecret=([A-Z]+)[ \t]*$", false),
+    ] {
+        std::fs::write(&path, format!("patterns:\n  - id: line_secret\n    regex: '{regex}'\n    value_group: 1\n    entropy: ''\n")).expect("write pack");
         let loaded = redact_gateway::packs::load_packs_in_full(std::slice::from_ref(&path));
         if accepts {
             let hits = loaded.expect("line-anchored pack")[0]
@@ -805,7 +809,7 @@ fn strict_pack_accepts_line_anchored_values_with_horizontal_suffixes() {
                 .expect("search pack");
             assert_eq!(hits.len(), 2);
         } else {
-            assert!(loaded.is_err());
+            assert!(loaded.is_err(), "accepted {regex}");
         }
     }
 }
