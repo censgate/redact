@@ -579,31 +579,62 @@ fn infrastructure_credentials_are_found_whole() {
 }
 
 #[test]
+fn infrastructure_credentials_stop_at_trailing_delimiters() {
+    let pack = infrastructure_pack();
+    let suffixes = [
+        "%", "%20x", "%22", "%26a=1", ".", ",", ";", "&", ")", "\"", "'", "\\", "<", "\n", "",
+    ];
+    for (kind, secret, text) in infrastructure_samples() {
+        let start = text.find(&secret).expect("the sample holds its secret");
+        let end = start + secret.len();
+        let assert_suffix = |suffix: &str, included: usize| {
+            let input = format!("{}{suffix}", &text[..end]);
+            let hits = pack.analyze(&input, "en").expect("analyze");
+            if kind == "AZURE_SAS_SIGNATURE" && suffix.starts_with('%') {
+                assert!(
+                    hits.is_empty(),
+                    "partial encoded signature in {input:?}: {hits:?}"
+                );
+            } else {
+                assert!(
+                    hits.iter().any(|hit| hit.entity_type.as_str() == kind
+                        && hit.start == start
+                        && hit.end == end + included)
+                        && hits
+                            .iter()
+                            .all(|hit| hit.start >= start && hit.end <= end + included),
+                    "{kind} in {input:?}: {hits:?}"
+                );
+            }
+        };
+        for suffix in suffixes {
+            assert_suffix(suffix, 0);
+            if kind == "HASHICORP_VAULT_TOKEN" && suffix != "." {
+                assert_suffix(&format!(".{suffix}"), 0);
+            }
+        }
+        if kind == "TEAMS_WEBHOOK" {
+            assert_suffix("/", 1);
+            assert_suffix("/x/y", 2);
+        }
+    }
+}
+
+#[test]
 fn overlong_infrastructure_credentials_are_not_partially_matched() {
     let pack = infrastructure_pack();
     let tail = "A".repeat(1024);
-    let path_tail = format!("/{tail}");
-    let encoded_tail = format!("%41{tail}");
-    for (kind, secret, text) in infrastructure_samples() {
+    for (kind, secret, mut text) in infrastructure_samples() {
         let start = text.find(&secret).expect("the sample holds its secret");
-        let extra = match kind {
-            "TEAMS_WEBHOOK" => Some(path_tail.as_str()),
-            "DISCORD_WEBHOOK" => Some(encoded_tail.as_str()),
-            "AZURE_ACCESS_KEY" if secret.ends_with("%3D%3D") => Some(encoded_tail.as_str()),
-            _ => None,
-        };
-        for suffix in std::iter::once(tail.as_str()).chain(extra) {
-            let original_end = start + secret.len();
-            let end = original_end + suffix.len();
-            let mut extended = text.clone();
-            extended.insert_str(original_end, suffix);
-            let hits = pack.analyze(&extended, "en").expect("analyze");
-            assert!(
-                hits.iter().any(|hit| hit.start <= start && hit.end >= end)
-                    || hits.iter().all(|hit| hit.end <= start || hit.start >= end),
-                "{kind} partially matched an overlong credential: {hits:?}"
-            );
-        }
+        let original_end = start + secret.len();
+        let end = original_end + tail.len();
+        text.insert_str(original_end, &tail);
+        let hits = pack.analyze(&text, "en").expect("analyze");
+        assert!(
+            hits.iter().any(|hit| hit.start <= start && hit.end >= end)
+                || hits.iter().all(|hit| hit.end <= start || hit.start >= end),
+            "{kind} partially matched an overlong credential: {hits:?}"
+        );
     }
 }
 

@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The optional infrastructure pack finds webhooks and Azure Functions keys before
+  encoded URL delimiters, and legacy Vault tokens before sentence punctuation.
 - Of two values side by side, a pack rule with `value_group` found only the first
   when it takes the delimiter after its value. This needs a rule with a longest length.
 
