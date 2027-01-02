@@ -623,6 +623,8 @@ fn infrastructure_links_are_found_inside_json_and_other_links() {
             .to_string()
             .replace('/', r"\/");
         assert_infrastructure_span(&pack, kind, &json, &secret.replace('/', r"\/"));
+        let json = json.replace('&', r"\u0026");
+        assert_infrastructure_span(&pack, kind, &json, &secret.replace('/', r"\/"));
         for lower in [false, true] {
             let nested = |value: &str| {
                 let mut encoded = encode_link(value, lower);
@@ -764,7 +766,25 @@ fn infrastructure_credentials_are_found_whole() {
 fn infrastructure_credentials_stop_at_trailing_delimiters() {
     let pack = infrastructure_pack();
     let suffixes = [
-        "%", "%20x", "%22", "%26a=1", ".", ",", ";", "&", ")", "\"", "'", "\\", "<", "\n", "",
+        "%",
+        "%20x",
+        "%22",
+        "%26a=1",
+        ".",
+        ",",
+        ";",
+        "&",
+        ")",
+        "\"",
+        "'",
+        "\\",
+        "<",
+        "\n",
+        "",
+        "\\n",
+        "\\nnext",
+        "\\t",
+        "\\u0026a=1",
     ];
     for (kind, secret, text) in infrastructure_samples() {
         let start = text.find(&secret).expect("the sample holds its secret");
