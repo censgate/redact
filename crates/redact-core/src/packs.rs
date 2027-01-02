@@ -355,8 +355,9 @@ const RULE_SETTINGS: &[&str] = &[
 ///
 /// Like [`load_packs`], with one recognizer for each file, but nothing is
 /// skipped: a rule that doesn't compile, a rule with a setting that is not known
-/// (a typing mistake would change what it matches), a file without an enabled rule
-/// and a directory without a pack are errors.
+/// (a typing mistake would change what it matches), one whose settings or value
+/// group would leave the value in the text, a file without an enabled rule and a
+/// directory without a pack are errors.
 ///
 /// # Errors
 /// Returns the first problem found. It names the file and the rule.
@@ -373,7 +374,7 @@ pub fn load_packs_in_full(paths: &[PathBuf]) -> Result<Vec<PackRecognizer>, Pack
     files.dedup();
     let mut recognizers = Vec::with_capacity(files.len());
     for file in files {
-        check_rule_settings(&file)?;
+        check_rules(&file)?;
         let (recognizer, report) = load_packs(std::slice::from_ref(&file))?;
         if let Some(problem) = report.errors.first() {
             return Err(unusable(&file, problem));
@@ -390,9 +391,9 @@ fn unusable(path: &Path, problem: &str) -> PackError {
     }
 }
 
-fn check_rule_settings(file: &Path) -> Result<(), PackError> {
+fn check_rules(file: &Path) -> Result<(), PackError> {
     #[derive(Deserialize)]
-    struct Settings {
+    struct Rules {
         #[serde(default)]
         patterns: Vec<std::collections::BTreeMap<String, serde_norway::Value>>,
     }
@@ -400,20 +401,67 @@ fn check_rule_settings(file: &Path) -> Result<(), PackError> {
         path: file.to_path_buf(),
         source,
     })?;
-    let pack: Settings =
-        serde_norway::from_str(&yaml).map_err(|e| unusable(file, &e.to_string()))?;
+    let pack: Rules = serde_norway::from_str(&yaml).map_err(|e| unusable(file, &e.to_string()))?;
     for (index, rule) in pack.patterns.iter().enumerate() {
+        let problem = |what: &str| unusable(file, &format!("rule {}: {what}", index + 1));
         if let Some(setting) = rule
             .keys()
             .find(|name| !RULE_SETTINGS.contains(&name.as_str()))
         {
-            return Err(unusable(
-                file,
-                &format!("rule {}: unknown setting `{setting}`", index + 1),
-            ));
+            return Err(problem(&format!("unknown setting `{setting}`")));
+        }
+        let value_group = rule.get("value_group").filter(|v| !v.is_null());
+        let entropy = rule.get("entropy").filter(|v| !v.is_null());
+        // An entropy rule always takes the first group.
+        let group = match (value_group, entropy) {
+            (Some(_), Some(_)) => {
+                return Err(problem("`value_group` and `entropy` exclude each other"))
+            }
+            (Some(group), None) => group.as_u64(),
+            (None, Some(_)) => Some(1),
+            (None, None) => Some(0),
+        };
+        let regex = rule.get("regex").and_then(serde_norway::Value::as_str);
+        if let (Some(group), Some(regex)) = (group, regex) {
+            if may_be_empty(regex, group) {
+                return Err(problem("the value it takes may be empty"));
+            }
         }
     }
     Ok(())
+}
+
+/// Whether a match can leave `group` empty or unset, which would leave the value in
+/// the text. Group 0 is the whole match. An expression that can't be read is
+/// reported where it is compiled.
+fn may_be_empty(regex: &str, group: u64) -> bool {
+    use regex_syntax::hir::{Hir, HirKind};
+    /// The least length of the group in any match, or `None` if one can lack it.
+    fn least(hir: &Hir, group: u64) -> Option<usize> {
+        match hir.kind() {
+            HirKind::Capture(capture) if u64::from(capture.index) == group => {
+                capture.sub.properties().minimum_len()
+            }
+            HirKind::Capture(capture) => least(&capture.sub, group),
+            HirKind::Repetition(repeat) if repeat.min > 0 => least(&repeat.sub, group),
+            HirKind::Concat(parts) => parts.iter().find_map(|part| least(part, group)),
+            HirKind::Alternation(parts) => parts
+                .iter()
+                .map(|part| least(part, group))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|lengths| lengths.into_iter().min()),
+            _ => None,
+        }
+    }
+    let Ok(hir) = regex_syntax::parse(regex) else {
+        return false;
+    };
+    let least = if group == 0 {
+        hir.properties().minimum_len()
+    } else {
+        least(&hir, group)
+    };
+    least.unwrap_or(0) == 0
 }
 
 fn collect_yaml_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), PackError> {
