@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **NER is skipped when the policy profile cannot act on what it finds.** A
+  profile that only acts on secrets and structured numbers, with an `allow`
+  default, no longer runs the NER model on every request; a check of about
+  800 tokens that took seconds behind the model now takes milliseconds. A
+  profile that acts on any of PERSON, LOCATION or ORGANIZATION, by rule or by
+  the default action, still runs NER. Findings for the other entity types,
+  `CENSGATE_NER_REQUIRED`, and the `allowed` count for pattern detections are
+  unchanged.
+
 ## [0.14.1] - 2026-12-31
 
 ### Fixed

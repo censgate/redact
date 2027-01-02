@@ -28,6 +28,17 @@ pub trait Recognizer: Send + Sync + Debug {
     /// Get the entity types this recognizer can detect
     fn supported_entities(&self) -> &[EntityType];
 
+    /// Whether this recognizer runs a machine-learned model, such as the
+    /// ONNX NER pass, rather than pattern matching.
+    ///
+    /// The registry may skip a model-backed recognizer when the caller's
+    /// entity filter rejects every entity type it supports. Pattern
+    /// recognizers keep running in that case, so detections a policy
+    /// allows are still reported to the caller.
+    fn is_model_backed(&self) -> bool {
+        false
+    }
+
     /// Analyze text and return detected entities
     fn analyze(&self, text: &str, language: &str) -> Result<Vec<RecognizerResult>>;
 
