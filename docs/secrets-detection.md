@@ -25,6 +25,10 @@ Named prefixed types (GitHub, Stripe, `hf_`, …) always win over `GENERIC_SECRE
 
 Gateway images set `CENSGATE_PATTERN_PACKS=/app/patterns/compliance:/app/patterns/pii`. The loader skips directories named `optional/` and `quarantine/` even if `ENV` points at `/app/patterns`. Noisy `patterns/security/credentials.yaml` rules stay `enabled: false` as a safety net.
 
+The compiled `DATABASE_CONNECTION_STRING` rule treats substitution syntax such as
+`${DB_PASSWORD}` as a placeholder unless the link may carry a literal secret in a
+default value or query parameter. Bare values like `PASSWORD` are reported.
+
 ## Entropy model
 
 Shannon \(\hat H\) is computed over **characters**, not bytes, of the candidate **value**.

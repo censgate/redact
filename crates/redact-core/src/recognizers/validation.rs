@@ -31,11 +31,11 @@ pub fn validate_entity(entity_type: &EntityType, value: &str) -> f32 {
     }
 }
 
-/// Reject a database link whose password is a variable or a placeholder, as in
+/// Reject a database link whose password uses substitution syntax, as in
 /// `postgres://app:${DB_PASSWORD}@db/app`.
 ///
 /// Returns 1.0 whenever the link may hold a password: also a default inside
-/// the variable, one in the query, and a well-known one such as `postgres`.
+/// the variable, one in the query, or a literal like `postgres` or `PASSWORD`.
 pub fn validate_database_url(value: &str) -> f32 {
     let Some((_, rest)) = value.split_once("://") else {
         return 1.0;
@@ -100,30 +100,15 @@ fn is_placeholder(password: &str) -> bool {
                 )
             })
     });
-    let capitals = matches!(
-        password,
-        "PASSWORD"
-            | "PASSWD"
-            | "PASS"
-            | "PWD"
-            | "DB_PASSWORD"
-            | "DB_PASS"
-            | "DATABASE_PASSWORD"
-            | "YOUR_PASSWORD"
-            | "MY_PASSWORD"
-            | "USER_PASSWORD"
-    );
     // In a shell, what follows a `-` in `${DB_PASSWORD-…}` is a default.
     shell
-        || capitals
         || (named("${", "}") && !password.contains('-'))
         || named("{{", "}}")
         || named("{", "}")
         || named("<", ">")
         || named("%", "%")
         || named("%(", ")s")
-        || matches!(password, "%s" | "%v" | "{}" | "…")
-        || (!password.is_empty() && password.chars().all(|c| c == '•'))
+        || matches!(password, "%s" | "%v" | "{}")
 }
 
 /// A variable's name, such as `DB_PASSWORD`, `env.DB_PASSWORD` or `your-password`.
@@ -585,10 +570,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uppercase_password_with_a_placeholder_word_is_still_a_secret() {
-        let password = ["PINE", "PASS", "QUARTZ"].join("_");
-        let link = format!("postgres://app:{password}@db/app");
-        assert_eq!(validate_database_url(&link), 1.0);
+    fn literal_passwords_without_substitution_syntax_are_secrets() {
+        for password in ["PINE_PASS_QUARTZ", "PASSWORD", "MY_PASSWORD", "•••", "…"] {
+            let link = format!("postgres://app:{password}@db/app");
+            assert!(validate_database_url(&link) > 0.9, "{link}");
+        }
     }
 
     #[test]
@@ -618,10 +604,6 @@ mod tests {
             "%(password)s",
             "%s",
             "{}",
-            "•••",
-            "PASSWORD",
-            "DB_PASSWORD",
-            "YOUR_PASSWORD",
         ] {
             let link = format!("postgres://app:{password}@db.internal:5432/app");
             assert!(validate_database_url(&link) < 0.1, "{link}");
