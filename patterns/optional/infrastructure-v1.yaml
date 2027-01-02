@@ -113,7 +113,7 @@ patterns:
   - id: "opt_cloudflare_tunnel_token"
     name: "Cloudflare tunnel token"
     entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
-    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwicyI6I(?:[A-Za-z0-9+]|\\?/){40,800}={0,2})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwicyI6I(?:[A-Za-z0-9+]|\\?/){40,800}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -121,7 +121,7 @@ patterns:
   - id: "opt_cloudflare_tunnel_token_secret_first"
     name: "Cloudflare tunnel token, with the secret before the tunnel"
     entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
-    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJzIjoi[A-Za-z0-9+/]{40,200}(?:IiwidCI6I|IsInQiOi|iLCJ0Ijoi)(?:[A-Za-z0-9+]|\\?/){47,500}={0,2})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJzIjoi[A-Za-z0-9+/]{40,200}(?:IiwidCI6I|IsInQiOi|iLCJ0Ijoi)(?:[A-Za-z0-9+]|\\?/){47,500}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -129,7 +129,7 @@ patterns:
   - id: "opt_cloudflare_tunnel_token_endpoint_first"
     name: "Cloudflare tunnel token, with the endpoint before the secret"
     entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
-    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwiZSI6I(?:[A-Za-z0-9+]|\\?/){1,360}(?:IiwicyI6I|IsInMiOi|iLCJzIjoi)(?:[A-Za-z0-9+]|\\?/){40,200}={0,2})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwiZSI6I(?:[A-Za-z0-9+]|\\?/){1,360}(?:IiwicyI6I|IsInMiOi|iLCJzIjoi)(?:[A-Za-z0-9+]|\\?/){40,200}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -138,17 +138,17 @@ patterns:
   - id: "opt_webhook_signing_secret"
     name: "Webhook signing secret"
     entity_type: "WEBHOOK_SIGNING_SECRET"
-    regex: '\b(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,100}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
+    regex: '\b(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,200}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
 
-  # Behind an encoded character, such as `%3D`, no word starts. A rule of its own
+  # Behind an encoded character, such as `%3D` or `\n`, no word starts. A rule of its own
   # keeps the one above fast.
   - id: "opt_webhook_signing_secret_encoded"
-    name: "Webhook signing secret behind an encoded character"
+    name: "Webhook signing secret behind an encoded character or an escape"
     entity_type: "WEBHOOK_SIGNING_SECRET"
-    regex: '%(?:25)?[0-9A-Fa-f]{2}(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,100}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
+    regex: '(?:%(?:25)?[0-9A-Fa-f]{2}|\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,200}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
