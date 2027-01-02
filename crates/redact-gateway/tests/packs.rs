@@ -409,6 +409,7 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
                     "e" => "example-host.".repeat(20)[..248].to_string(),
                     "E" => "example.test".to_string(),
                     "ee" => "a.example.tes".to_string(),
+                    "endpoint_url" => "https://example.test/x?x=1".to_string(),
                     "s" => STANDARD.encode(letters(32)),
                     "S" => STANDARD.encode(letters(33)),
                     _ => STANDARD.encode(letters(36)),
@@ -466,10 +467,19 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "ee", "s"])),
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["S", "t"])),
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["ss", "t"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "s", "endpoint_url"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["s", "t", "endpoint_url"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "endpoint_url", "s"])),
         whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}", letters(32))),
         whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}/+=", letters(41))),
         whole("AZURE_ACCESS_KEY", format!("{}+ASt{}A==", letters(76), letters(5))),
         whole("AZURE_ACCESS_KEY", format!("{}ACDb{}Q==", letters(76), letters(5))),
+        whole("AZURE_ACCESS_KEY", format!("{}/ACDb{}/Q==", letters(75), letters(4))),
+        (
+            "AZURE_ACCESS_KEY",
+            format!("{}/==", letters(85)),
+            format!("AccountKey={}/==;", letters(85)),
+        ),
         (
             "AZURE_ACCESS_KEY",
             format!("{}==", letters(86)),
@@ -496,6 +506,8 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
             format!("SharedAccessKeyName=root;SharedAccessKey={}+ASbA{}=\n", letters(33), letters(5)),
         ),
         whole("AZURE_ACCESS_KEY", format!("{}+ACRA{}", letters(42), letters(5))),
+        whole("AZURE_ACCESS_KEY", format!("{}/+ASbA{}/=", letters(32), letters(4))),
+        whole("AZURE_ACCESS_KEY", format!("{}/+ACRA{}/", letters(41), letters(4))),
         whole("AZURE_ACCESS_KEY", format!("{}AzFu{}A==", letters(44), letters(5))),
         whole(
             "AZURE_ACCESS_KEY",
@@ -606,6 +618,7 @@ fn infrastructure_links_are_found_inside_json_and_other_links() {
             .strip_prefix("[file](")
             .and_then(|link| link.strip_suffix(')'))
             .unwrap_or(text);
+        assert_infrastructure_span(&pack, kind, &format!("[link]({text})"), &secret);
         let json = serde_json::json!({"url": text})
             .to_string()
             .replace('/', r"\/");
@@ -651,6 +664,61 @@ fn azure_functions_padding_can_be_partially_escaped() {
     let alphabet_encoded = body.replace("AzFu", "%41zFu");
     let input = format!("https://example.test/api/demo?code={alphabet_encoded}==");
     assert!(pack.analyze(&input, "en").expect("analyze").is_empty());
+}
+
+#[test]
+fn azure_functions_keys_are_found_in_nested_links() {
+    let pack = infrastructure_pack();
+    let body = format!("{}AzFu{}A", "aB3d".repeat(11), "eF6gH");
+    for lower in [false, true] {
+        for padding in ["==", "=%3D", "%3d=", "%3D%3d"] {
+            let secret = format!("{body}{padding}");
+            let inner = format!("https://example.test/api/demo?code={secret}&x=1");
+            let outer = format!(
+                "https://example.test/redirect?url={}",
+                encode_link(&inner, lower)
+            );
+            assert_infrastructure_span(
+                &pack,
+                "AZURE_ACCESS_KEY",
+                &outer,
+                &encode_link(&secret, lower),
+            );
+        }
+    }
+}
+
+#[test]
+fn infrastructure_credentials_are_found_in_common_config_formats() {
+    let pack = infrastructure_pack();
+    let mut escaped_slashes = 0;
+    for (kind, secret, sample) in infrastructure_samples() {
+        let name = if sample.contains("AccountKey") {
+            "AccountKey"
+        } else if sample.starts_with("VAULT_TOKEN=") {
+            "VAULT_TOKEN"
+        } else {
+            "CREDENTIAL"
+        };
+        let value = if kind == "AZURE_SAS_SIGNATURE" {
+            format!("https://example.test/resource?sig={secret}")
+        } else {
+            secret.clone()
+        };
+        let json = serde_json::json!({ name: value }).to_string();
+        for text in [
+            format!("{name}={value}"),
+            format!("{name}: '{value}'"),
+            format!("export {name}='{value}'"),
+            json.clone(),
+        ] {
+            assert_infrastructure_span(&pack, kind, &text, &secret);
+        }
+        let escaped = secret.replace('/', r"\/");
+        escaped_slashes += usize::from(escaped != secret);
+        assert_infrastructure_span(&pack, kind, &json.replace('/', r"\/"), &escaped);
+    }
+    assert!(escaped_slashes > 2);
 }
 
 #[test]
