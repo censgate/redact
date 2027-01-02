@@ -327,7 +327,7 @@ or repeated. A supplied path must contain at least one pack, and each pack must 
 an enabled rule.
 It also rejects a consuming suffix after the value unless the regex has a finite
 maximum length and the suffix takes at most 4 bytes, or the regex requires a line
-or text start and neither the value nor its suffix can consume a line break.
+or text start and no part of it can consume a line break.
 
 These checks do not prove that a rule finds every value or searches quickly.
 Keep a shared delimiter outside the value group: `(?:^|%)([A-Z]{4}%)` can miss
