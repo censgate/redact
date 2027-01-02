@@ -28,6 +28,7 @@ use tokio::sync::Barrier;
 
 const PARALLEL: usize = 4;
 const SESSION: &str = "shared-session";
+const BACKEND_ERROR_MARKER: &str = "synthetic-backend-error-value";
 
 /// Delegates to a [`MemoryStore`] but, once armed, holds the first
 /// `PARALLEL` reads at a barrier so every request observes the same snapshot
@@ -39,6 +40,7 @@ struct GatedStore {
     gated_reads_left: AtomicUsize,
     put_calls: AtomicUsize,
     always_conflict: bool,
+    fail_reads: bool,
 }
 
 impl GatedStore {
@@ -49,6 +51,7 @@ impl GatedStore {
             gated_reads_left: AtomicUsize::new(0),
             put_calls: AtomicUsize::new(0),
             always_conflict,
+            fail_reads: false,
         }
     }
 
@@ -77,6 +80,9 @@ impl TokenMapStore for GatedStore {
     }
 
     async fn get(&self, tenant: &str, session: &str) -> Result<Vec<TokenMapping>, TokenMapError> {
+        if self.fail_reads {
+            return Err(TokenMapError::Backend(BACKEND_ERROR_MARKER.to_string()));
+        }
         #[allow(deprecated, reason = "try_update is newer than the 1.88 MSRV")]
         let gated = self
             .gated_reads_left
@@ -260,6 +266,28 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
     fn make_writer(&'a self) -> Self::Writer {
         self.clone()
     }
+}
+
+#[tokio::test]
+async fn fail_open_token_map_read_logs_kind_not_backend_details() {
+    let logs = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let mut store = GatedStore::new(false);
+    store.fail_reads = true;
+    let (_state, router) = harness(Arc::new(store), false).await;
+    let response = redact(router, "synthetic@example.test").await;
+
+    assert_eq!(response.status, StatusCode::OK);
+    let output = logs.contents();
+    assert!(output.contains("token map read failed"), "{output}");
+    assert!(output.contains("kind=\"backend\""), "{output}");
+    assert!(!output.contains(BACKEND_ERROR_MARKER), "{output}");
 }
 
 #[tokio::test]

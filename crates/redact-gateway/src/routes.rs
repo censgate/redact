@@ -443,7 +443,12 @@ impl RequestScope {
                             "token map is unavailable: {err}"
                         )));
                     }
-                    warn!(error = %err, "token map read failed; continuing without prior tokens");
+                    warn!(
+                        component = "token_map",
+                        operation = "read",
+                        kind = err.kind(),
+                        "token map read failed; continuing without prior tokens"
+                    );
                     Vec::new()
                 }
             }
@@ -576,7 +581,12 @@ impl RequestScope {
                         "token map write failed: {err}"
                     )));
                 }
-                warn!(error = %err, "token map write failed; tokens will not survive this request");
+                warn!(
+                    component = "token_map",
+                    operation = "write",
+                    kind = err.kind(),
+                    "token map write failed; tokens will not survive this request"
+                );
                 self.known_mappings.extend(minted);
                 Ok(())
             }
@@ -1590,7 +1600,12 @@ async fn redact_endpoint(
                     if let Some(span) = &get_span {
                         spans::finish_tokenmap(span, 0, Some("token_map_error"));
                     }
-                    warn!(error = %err, "token map read failed; starting a fresh session");
+                    warn!(
+                        component = "token_map",
+                        operation = "read",
+                        kind = err.kind(),
+                        "token map read failed; starting a fresh session"
+                    );
                     TokenSession::new(session_id.clone(), &auth.tenant, state.dek.clone())
                 }
             }
@@ -1671,7 +1686,12 @@ async fn redact_endpoint(
                     ))
                     .into_response();
                 }
-                warn!(error = %err, "token map write failed");
+                warn!(
+                    component = "token_map",
+                    operation = "write",
+                    kind = err.kind(),
+                    "token map write failed"
+                );
             } else if let Some(span) = &put_span {
                 spans::finish_tokenmap(span, minted.len(), None);
             }
