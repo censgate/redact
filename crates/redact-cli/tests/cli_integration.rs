@@ -781,6 +781,11 @@ fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
     let optional_group = rule("demo_([a-f0-9]{32})?", "    value_group: 1\n");
     let other_branch = rule("demo_(?:([a-f0-9]{32})|x)", "    value_group: 1\n");
     let nothing = rule("x*", "");
+    // Each of these would take a second value along, or its delimiter.
+    let no_longest = rule("(?:^|,)(demo_[a-f0-9]+)(?:,|$)", "    value_group: 1\n");
+    let long_tail = rule("(demo_[a-f0-9]{32})[, a-z]{0,9}", "    value_group: 1\n");
+    let rest_of_line = rule("(demo_[a-f0-9]{32}).*", "    value_group: 1\n");
+    let repeated = rule("(?:(demo_[a-f0-9]{32}),){1,9}", "    value_group: 1\n");
     let no_pack = tempfile::tempdir().unwrap();
     let one_of_two = tempfile::tempdir().unwrap();
     std::fs::write(one_of_two.path().join("good.yaml"), VENDOR_PACK).unwrap();
@@ -795,6 +800,10 @@ fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
         optional_group.path(),
         other_branch.path(),
         nothing.path(),
+        no_longest.path(),
+        long_tail.path(),
+        rest_of_line.path(),
+        repeated.path(),
         no_pack.path(),
         one_of_two.path(),
         &missing,
@@ -810,6 +819,56 @@ fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
         .args(["analyze", "nothing here", "-e", "VENDOR_TOKEN"])
         .assert()
         .failure();
+}
+
+/// The delimiter after one value may be the one before the next, so neither is left.
+#[test]
+fn two_values_side_by_side_are_both_replaced() {
+    for regex in [
+        "(?:^|,)(demo_[A-Z]{6})(?:,|$)",
+        "(?:^|[, ])(demo_[A-Z]{1,500})(?:[, ]|$)",
+        "(demo_[A-Z]+)",
+    ] {
+        let file = pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"EX\"\n    regex: '{regex}'\n    value_group: 1\n    confidence: 0.9\n"
+        ));
+        cli()
+            .args(["anonymize", "demo_ABCDEF,demo_GHIJKL", "--pattern-pack"])
+            .arg(file.path())
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("[EX],[EX]"));
+    }
+}
+
+/// A pack may spell a compiled type in its own way. Asking for the type takes both.
+#[test]
+fn a_pack_type_in_another_spelling_is_not_dropped() {
+    for (spelled, asked) in [
+        ("emailaddress", "EMAIL_ADDRESS"),
+        ("Email-Address", "EmailAddress"),
+        ("EMAIL_ADDRESS", "emailaddress"),
+    ] {
+        let file = pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"{spelled}\"\n    regex: 'demo_[A-Z]{{6}}'\n    confidence: 0.9\n"
+        ));
+        cli()
+            .args([
+                "anonymize",
+                "demo_ABCDEF a@example.com",
+                "--entities",
+                asked,
+            ])
+            .arg("--pattern-pack")
+            .arg(file.path())
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains("demo_ABCDEF")
+                    .not()
+                    .and(predicate::str::contains("a@example.com").not()),
+            );
+    }
 }
 
 /// Everything that any match covers is reported, so whoever replaces those places

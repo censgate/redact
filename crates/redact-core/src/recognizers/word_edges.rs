@@ -97,6 +97,8 @@ impl<'text> WordEdgeMatch<'text> {
 pub struct WordEdgeRegex {
     original: Regex,
     relaxed: Option<RelaxedRegex>,
+    /// Whether a match has a longest length.
+    bounded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +118,8 @@ impl WordEdgeRegex {
         Ok(Self {
             original: Regex::new(pattern)?,
             relaxed: RelaxedRegex::new(pattern),
+            bounded: regex_syntax::parse(pattern)
+                .is_ok_and(|hir| hir.properties().maximum_len().is_some()),
         })
     }
 
@@ -130,7 +134,8 @@ impl WordEdgeRegex {
     ///
     /// When only a group is asked for and no more than a delimiter follows it in the
     /// match, the next search starts where that group ended. The same delimiter may
-    /// stand before the next value.
+    /// stand before the next value. This is only done for a pattern whose matches have
+    /// a longest length: without one, each new search could read the rest of the text.
     pub fn matches<'pattern, 'text, 'edges>(
         &'pattern self,
         text: &'text str,
@@ -142,7 +147,7 @@ impl WordEdgeRegex {
         let whole = (edges.is_none() && !use_captures).then(|| self.original.find_iter(text));
         let captured = (edges.is_none() && or_whole).then(|| self.original.captures_iter(text));
         let values = (edges.is_none() && group != 0 && !or_whole).then(|| {
-            each_value(text, 0..text.len(), move |from| {
+            each_value(text, 0..text.len(), self.bounded, move |from| {
                 let caps = self.original.captures_at(text, from)?;
                 let value = caps.get(group);
                 Some((caps.get_match().range(), value.map(|m| m.range()), value))
@@ -150,6 +155,7 @@ impl WordEdgeRegex {
             .flatten()
         });
         let extra = self.relaxed.as_ref().zip(edges);
+        let bounded = self.bounded;
         whole
             .into_iter()
             .flatten()
@@ -177,7 +183,7 @@ impl WordEdgeRegex {
                         let values = only_value.then(|| {
                             let mut caps = extra.regex.create_captures();
                             let end = range.end;
-                            each_value(text, range, move |from| {
+                            each_value(text, range, bounded, move |from| {
                                 let input = Input::new(text).span(from..end);
                                 extra.regex.search_captures(&input, &mut caps);
                                 let value = extra
@@ -226,14 +232,15 @@ impl WordEdgeRegex {
 
 /// The most bytes behind a value that the next match may use again. It is enough
 /// for a delimiter, and short, so a long rest of a match is never searched twice.
-const SHARED_DELIMITER: usize = 4;
+pub(crate) const SHARED_DELIMITER: usize = 4;
 
 /// Walk the matches in `range`, as the iterators of the regex crates do, but go on
-/// where the value ended if only a delimiter follows it. `search` returns the match
+/// where the value ended if only a delimiter follows it and `again` is set. `search` returns the match
 /// from an offset on, its value, and what to pass on.
 fn each_value<T, S>(
     text: &str,
     range: Range<usize>,
+    again: bool,
     mut search: S,
 ) -> impl Iterator<Item = T> + use<'_, T, S>
 where
@@ -253,7 +260,9 @@ where
         }
         last_end = Some(whole.end);
         from = match value {
-            Some(value) if value.end > from && whole.end - value.end <= SHARED_DELIMITER => {
+            Some(value)
+                if again && value.end > from && whole.end - value.end <= SHARED_DELIMITER =>
+            {
                 value.end
             }
             _ => whole.end,
@@ -350,6 +359,11 @@ mod tests {
         );
         // What follows a value is searched again only if it is short.
         assert_eq!(values("(a)a*$", &"a".repeat(1 << 20), false).len(), 1);
+        // Nor after a value of a pattern that may read on to the end each time: at
+        // every colon this one looks for a `Z`.
+        let pattern = r"(?:a|:(?:[ax:]*Z)?a)(x):";
+        let text = "ax:".repeat(1 << 18);
+        assert_eq!(values(pattern, &text, false).len(), 1 << 18);
     }
 
     #[test]

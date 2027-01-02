@@ -319,9 +319,13 @@ patterns:
 expose capture group 1 (the value) and go through
 `evaluate_generic_candidate` — they cannot score a bare value and skip
 the keyword / denylist / exclusion checks. Other rules keep the full
-match unless they set `value_group`. If no more than 4 bytes of
-the match follow that group, the next search starts where the group ended, so a rule
-may take the delimiter after its value without missing the next one.
+match unless they set `value_group`.
+
+With `value_group`, a rule may take the delimiter after its value. If at most 4 bytes
+of the match follow the value, the next search starts right behind it, so a second
+value there is found too. That needs a rule with a longest length: write `{1,500}`
+instead of `+` or `*`. The command line program refuses a rule that could miss the
+second value.
 
 ### Opt-in packs
 

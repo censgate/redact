@@ -72,8 +72,8 @@
   ],
   "pattern_count": 81,
   "pattern_count_enabled": 70,
-  "optional_pack_rule_count": 25,
-  "optional_pack_rule_count_enabled": 25,
+  "optional_pack_rule_count": 45,
+  "optional_pack_rule_count_enabled": 45,
   "cli_flags": {
     "global": [
       "--format",

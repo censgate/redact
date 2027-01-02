@@ -112,8 +112,13 @@ function packCounts() {
     pattern_count += c.total;
     pattern_count_enabled += c.enabled;
   }
-  const optional = join(patternsRoot, "optional", "providers-v1.yaml");
-  const opt = countEnabled(optional);
+  const opt = { total: 0, enabled: 0 };
+  for (const f of readdirSync(join(patternsRoot, "optional"))) {
+    if (!/\.ya?ml$/.test(f)) continue;
+    const c = countEnabled(join(patternsRoot, "optional", f));
+    opt.total += c.total;
+    opt.enabled += c.enabled;
+  }
   return {
     pattern_pack_files: shipped.map((f) => relative(ROOT, f)).sort(),
     pattern_count,

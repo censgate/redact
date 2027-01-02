@@ -404,6 +404,8 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
                 let value = match *name {
                     "t" => guid.clone(),
                     "e" => "example-host.".repeat(20)[..248].to_string(),
+                    "E" => "example.test".to_string(),
+                    "ee" => "a.example.tes".to_string(),
                     "s" => STANDARD.encode(letters(32)),
                     "S" => STANDARD.encode(letters(33)),
                     _ => STANDARD.encode(letters(36)),
@@ -456,6 +458,9 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["s", "t"])),
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["s", "t", "e"])),
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "s", "e"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "e", "s"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "E", "s"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "ee", "s"])),
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["S", "t"])),
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["ss", "t"])),
         whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}", letters(32))),

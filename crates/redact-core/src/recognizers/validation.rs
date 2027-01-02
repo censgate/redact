@@ -80,7 +80,6 @@ fn is_placeholder(password: &str) -> bool {
             .and_then(|rest| rest.strip_suffix(close))
             .is_some_and(is_name)
     };
-    let all = |mark: char| password.chars().count() >= 3 && password.chars().all(|c| c == mark);
     // `$ECRET1` and `$DEMO_PASS1` are likely passwords, `$DB_PASSWORD` is not.
     let shell = password.strip_prefix('$').is_some_and(|name| {
         is_name(name)
@@ -106,7 +105,7 @@ fn is_placeholder(password: &str) -> bool {
         || named("%", "%")
         || named("%(", ")s")
         || matches!(password, "%s" | "%v" | "{}" | "…")
-        || ['*', 'x', 'X', '.', '•'].into_iter().any(all)
+        || (!password.is_empty() && password.chars().all(|c| c == '•'))
 }
 
 /// A variable's name, such as `DB_PASSWORD`, `env.DB_PASSWORD` or `your-password`.
@@ -581,9 +580,7 @@ mod tests {
             "%(password)s",
             "%s",
             "{}",
-            "***",
-            "xxxx",
-            "...",
+            "•••",
             "PASSWORD",
             "DB_PASSWORD",
             "YOUR_PASSWORD",
@@ -602,6 +599,10 @@ mod tests {
             "postgres://postgres:postgres@localhost/app",
             "postgres://app:password@db/app",
             "postgres://app:changeme@db/app",
+            // A mask in a log, or a password of these characters.
+            "postgres://app:***@db/app",
+            "postgres://app:xxxx@db/app",
+            "postgres://app:...@db/app",
             "postgres://app:${DB_PASSWORD:-hunter2}@db/app",
             "postgres://app:${DB_PASSWORD-hunter2}@db/app",
             "postgres://app:${DB_PASSWORD}hunter2@db/app",

@@ -108,8 +108,8 @@ patterns:
   # Base64 of {"a":"<account>","t":"<tunnel>","s":"<secret>"}, which may end with an
   # endpoint, "e". All three names are looked for. The account has 32 characters
   # and the tunnel 36, so what follows them has its place. In the second rule the
-  # secret comes first. Its length isn't fixed, so the name after it can be encoded
-  # in three ways.
+  # secret comes first, and in the third the endpoint comes before the secret. The
+  # length of both can vary, so the name after them can be encoded in three ways.
   - id: "opt_cloudflare_tunnel_token"
     name: "Cloudflare tunnel token"
     entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
@@ -122,6 +122,14 @@ patterns:
     name: "Cloudflare tunnel token, with the secret before the tunnel"
     entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
     regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJzIjoi[A-Za-z0-9+/]{40,200}(?:IiwidCI6I|IsInQiOi|iLCJ0Ijoi)[A-Za-z0-9+/]{47,500}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  - id: "opt_cloudflare_tunnel_token_endpoint_first"
+    name: "Cloudflare tunnel token, with the endpoint before the secret"
+    entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwiZSI6I[A-Za-z0-9+/]{1,360}(?:IiwicyI6I|IsInMiOi|iLCJzIjoi)[A-Za-z0-9+/]{40,200}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
