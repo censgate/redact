@@ -685,3 +685,307 @@ fn test_analyze_single_file_json_no_array_wrapper() {
     assert!(!parsed.is_array());
     assert!(parsed.get("detected_entities").is_some());
 }
+
+fn pack(yaml: &str) -> NamedTempFile {
+    let mut file = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+    file.write_all(yaml.as_bytes()).unwrap();
+    file
+}
+
+const VENDOR_PACK: &str = r#"
+version: "1.0"
+patterns:
+  - id: "ex_vendor_token"
+    entity_type: "VENDOR_TOKEN"
+    regex: '\bven_[A-Za-z0-9]{32}\b'
+    confidence: 0.95
+"#;
+
+#[test]
+fn a_pattern_pack_adds_its_types() {
+    let file = pack(VENDOR_PACK);
+    let token = format!("ven_{}", "a1".repeat(16));
+    let text = format!("vendor {token} jane@example.com");
+
+    cli()
+        .args(["--format", "json", "analyze", &text])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("VENDOR_TOKEN").not());
+
+    // All types, then only the one from the pack, by either spelling of its case.
+    cli()
+        .args(["--format", "json", "analyze", &text, "--pattern-pack"])
+        .arg(file.path())
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("VENDOR_TOKEN").and(predicate::str::contains("EMAIL_ADDRESS")),
+        );
+    for name in ["VENDOR_TOKEN", "vendor_token"] {
+        cli()
+            .args([
+                "--format",
+                "json",
+                "analyze",
+                &text,
+                "-e",
+                name,
+                "--pattern-pack",
+            ])
+            .arg(file.path())
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains("VENDOR_TOKEN")
+                    .and(predicate::str::contains("EMAIL_ADDRESS").not()),
+            );
+    }
+
+    cli()
+        .args(["anonymize", &text, "--pattern-pack"])
+        .arg(file.path())
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("[VENDOR_TOKEN]").and(predicate::str::contains(&token).not()),
+        );
+    cli()
+        .args(["list-entities", "--pattern-pack"])
+        .arg(file.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("VENDOR_TOKEN"));
+}
+
+/// A check that lacks a rule must not look like one that found nothing.
+#[test]
+fn a_pattern_pack_that_cannot_be_used_in_full_is_an_error() {
+    let bad_rule = pack(&format!(
+        "{VENDOR_PACK}  - id: \"ex_bad\"\n    regex: '(unclosed'\n"
+    ));
+    let not_a_pack = pack("patterns: 7\n");
+    let empty = pack("patterns: []\n");
+    let missing = std::path::PathBuf::from("no-such-pack.yaml");
+    let misspelled = pack(&format!("{VENDOR_PACK}    value_gorup: 1\n"));
+    let rule = |regex: &str, more: &str| {
+        pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"EX\"\n    regex: '{regex}'\n    confidence: 0.9\n{more}"
+        ))
+    };
+    let two_groups = rule(
+        "(api_key)=([a-f0-9]{32})",
+        "    entropy: generic\n    value_group: 2\n",
+    );
+    let empty_group = rule("()demo_[a-f0-9]{32}", "    value_group: 1\n");
+    let optional_group = rule("demo_([a-f0-9]{32})?", "    value_group: 1\n");
+    let other_branch = rule("demo_(?:([a-f0-9]{32})|x)", "    value_group: 1\n");
+    let nothing = rule("x*", "");
+    // Each of these would take a second value along, or its delimiter.
+    let no_longest = rule("(?:^|,)(demo_[a-f0-9]+)(?:,|$)", "    value_group: 1\n");
+    let long_tail = rule("(demo_[a-f0-9]{32})[, a-z]{0,9}", "    value_group: 1\n");
+    let rest_of_line = rule("(demo_[a-f0-9]{32}).*", "    value_group: 1\n");
+    let repeated = rule("(?:(demo_[a-f0-9]{32}),){1,9}", "    value_group: 1\n");
+    let no_pack = tempfile::tempdir().unwrap();
+    let one_of_two = tempfile::tempdir().unwrap();
+    std::fs::write(one_of_two.path().join("good.yaml"), VENDOR_PACK).unwrap();
+    std::fs::write(one_of_two.path().join("empty.yaml"), "patterns: []\n").unwrap();
+    for path in [
+        bad_rule.path(),
+        not_a_pack.path(),
+        empty.path(),
+        misspelled.path(),
+        two_groups.path(),
+        empty_group.path(),
+        optional_group.path(),
+        other_branch.path(),
+        nothing.path(),
+        no_longest.path(),
+        long_tail.path(),
+        rest_of_line.path(),
+        repeated.path(),
+        no_pack.path(),
+        one_of_two.path(),
+        &missing,
+    ] {
+        cli()
+            .args(["analyze", "nothing here", "--pattern-pack"])
+            .arg(path)
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty());
+    }
+    cli()
+        .args(["analyze", "nothing here", "-e", "VENDOR_TOKEN"])
+        .assert()
+        .failure();
+}
+
+/// The delimiter after one value may be the one before the next, so neither is left.
+#[test]
+fn two_values_side_by_side_are_both_replaced() {
+    for regex in [
+        "(?:^|,)(demo_[A-Z]{6})(?:,|$)",
+        "(?:^|[, ])(demo_[A-Z]{1,500})(?:[, ]|$)",
+        "(demo_[A-Z]+)",
+    ] {
+        let file = pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"EX\"\n    regex: '{regex}'\n    value_group: 1\n    confidence: 0.9\n"
+        ));
+        cli()
+            .args(["anonymize", "demo_ABCDEF,demo_GHIJKL", "--pattern-pack"])
+            .arg(file.path())
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("[EX],[EX]"));
+    }
+}
+
+/// A pack may spell a compiled type in its own way. Asking for the type takes both.
+#[test]
+fn a_pack_type_in_another_spelling_is_not_dropped() {
+    for (spelled, asked) in [
+        ("emailaddress", "EMAIL_ADDRESS"),
+        ("Email-Address", "EmailAddress"),
+        ("EMAIL_ADDRESS", "emailaddress"),
+    ] {
+        let file = pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"{spelled}\"\n    regex: 'demo_[A-Z]{{6}}'\n    confidence: 0.9\n"
+        ));
+        cli()
+            .args([
+                "anonymize",
+                "demo_ABCDEF a@example.com",
+                "--entities",
+                asked,
+            ])
+            .arg("--pattern-pack")
+            .arg(file.path())
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains("demo_ABCDEF")
+                    .not()
+                    .and(predicate::str::contains("a@example.com").not()),
+            );
+    }
+}
+
+/// Everything that any match covers is reported, so whoever replaces those places
+/// leaves no piece of a secret behind.
+#[test]
+fn overlapping_matches_are_covered_whole() {
+    let file = pack(
+        r#"
+patterns:
+  - id: "a"
+    entity_type: "FIRST_TOKEN"
+    regex: 'aaa_[a-z]{8}'
+    confidence: 0.9
+  - id: "b"
+    entity_type: "SECOND_TOKEN"
+    regex: '[a-z]{4}zz_[a-z]{6}'
+    confidence: 0.9
+"#,
+    );
+    let text = "x aaa_bcdefgzz_hijklm y";
+    let out = cli()
+        .args([
+            "--format",
+            "json",
+            "analyze",
+            text,
+            "-e",
+            "FIRST_TOKEN",
+            "-e",
+            "SECOND_TOKEN",
+        ])
+        .arg("--pattern-pack")
+        .arg(file.path())
+        .output()
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut left = text.as_bytes().to_vec();
+    for hit in result["detected_entities"].as_array().unwrap() {
+        let (start, end) = (hit["start"].as_u64().unwrap(), hit["end"].as_u64().unwrap());
+        for place in start..end {
+            left[usize::try_from(place).unwrap()] = b'.';
+        }
+    }
+    assert_eq!(String::from_utf8(left).unwrap(), "x ................... y");
+}
+
+/// A pack is never dropped without a word, wherever its option stands.
+#[test]
+fn every_named_pattern_pack_is_loaded() {
+    let first = pack(VENDOR_PACK);
+    let second = pack(
+        &VENDOR_PACK
+            .replace("VENDOR_TOKEN", "OTHER_TOKEN")
+            .replace("ven_", "oth_"),
+    );
+    let text = format!("ven_{0} oth_{0}", "a1".repeat(16));
+    cli()
+        .args(["--format", "json", "analyze", &text, "--pattern-pack"])
+        .arg(first.path())
+        .arg("--pattern-pack")
+        .arg(second.path())
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("VENDOR_TOKEN").and(predicate::str::contains("OTHER_TOKEN")),
+        );
+    cli()
+        .arg("--pattern-pack")
+        .arg(first.path())
+        .args(["analyze", &text, "--pattern-pack"])
+        .arg(second.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty());
+}
+
+/// A pack that uses the name of a compiled type adds to it.
+#[test]
+fn a_pack_does_not_take_over_the_name_of_a_compiled_type() {
+    for name in ["EmailAddress", "EMAIL_ADDRESS"] {
+        let file = pack(&format!(
+            "patterns:\n  - id: \"ex\"\n    entity_type: \"{name}\"\n    regex: 'mock-email'\n    confidence: 0.9\n"
+        ));
+        let text = "t@example.test mock-email";
+        for (option, label, found) in [
+            ("--entities", "EmailAddress", 2),
+            ("--entities", "EMAIL_ADDRESS", 2),
+            ("--disable", "EmailAddress", 0),
+            ("--disable", "EMAIL_ADDRESS", 0),
+        ] {
+            let out = cli()
+                .args([
+                    "--format",
+                    "json",
+                    "analyze",
+                    text,
+                    option,
+                    label,
+                    "--pattern-pack",
+                ])
+                .arg(file.path())
+                .output()
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let hits = result["detected_entities"].as_array().unwrap();
+            let named = hits
+                .iter()
+                .filter(|hit| {
+                    let kind = &hit["entity_type"];
+                    let label = kind["CUSTOM"].as_str().or(kind.as_str()).unwrap();
+                    ["EmailAddress", "EMAIL_ADDRESS"].contains(&label)
+                })
+                .count();
+            assert_eq!(
+                named, found,
+                "{option} {label} with a pack's {name}: {hits:?}"
+            );
+        }
+    }
+}

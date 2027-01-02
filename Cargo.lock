@@ -3443,11 +3443,9 @@ dependencies = [
  "clap",
  "predicates",
  "redact-core",
- "redact-ner",
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -3468,6 +3466,7 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_json",
+ "serde_norway",
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "tracing",

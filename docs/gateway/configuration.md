@@ -282,6 +282,15 @@ export CENSGATE_PATTERN_PACKS=/app/patterns/compliance:/app/patterns/pii
 redact-gateway --pattern-pack ./patterns/optional/providers-v1.yaml
 ```
 
+The command line program takes the same option, after the command and once for each
+pack. It stops with an error if a pack or one of its rules can't be used, or if a
+rule has a setting that is not known or may take an empty value:
+
+<!-- redact-doc-examples: skip -->
+```bash
+redact analyze --pattern-pack ./patterns/optional/providers-v1.yaml -i notes.md
+```
+
 Default Docker / Compose / Kubernetes images set
 `CENSGATE_PATTERN_PACKS=/app/patterns/compliance:/app/patterns/pii`.
 The loader skips directories named `optional/` and `quarantine/` even
@@ -311,6 +320,20 @@ expose capture group 1 (the value) and go through
 `evaluate_generic_candidate` — they cannot score a bare value and skip
 the keyword / denylist / exclusion checks. Other rules keep the full
 match unless they set `value_group`.
+
+The command line loader rejects unknown rule settings, conflicting capture settings,
+enabled rules that don't compile, and selected value groups that may be unset, empty,
+or repeated. A supplied path must contain at least one pack, and each pack must have
+an enabled rule.
+It also rejects a consuming suffix after the value unless the regex has a finite
+maximum length and the suffix takes at most 4 bytes, or the regex requires a line
+or text start and no part of it can consume a line break.
+
+These checks do not prove that a rule finds every value or searches quickly.
+Keep a shared delimiter outside the value group: `(?:^|%)([A-Z]{4}%)` can miss
+the next value because it takes the `%` that the next match needs. Bound
+repetitions (for example `{1,500}` instead of `+`), including optional tails:
+`(X[^\n]*Z|X)` can repeatedly search the rest of a long line for `Z`.
 
 ### Opt-in long-tail pack
 

@@ -97,6 +97,8 @@ impl<'text> WordEdgeMatch<'text> {
 pub struct WordEdgeRegex {
     original: Regex,
     relaxed: Option<RelaxedRegex>,
+    /// Whether a match has a longest length.
+    bounded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +118,8 @@ impl WordEdgeRegex {
         Ok(Self {
             original: Regex::new(pattern)?,
             relaxed: RelaxedRegex::new(pattern),
+            bounded: regex_syntax::parse(pattern)
+                .is_ok_and(|hir| hir.properties().maximum_len().is_some()),
         })
     }
 
@@ -127,6 +131,11 @@ impl WordEdgeRegex {
     /// Find matches in the original or supplementary search. Group 0 means
     /// the whole match; a missing group is omitted unless `or_whole` is set.
     /// Pass the input's collected edges for the supplementary search.
+    ///
+    /// When only a group is asked for and no more than a delimiter follows it in the
+    /// match, the next search starts where that group ended. The same delimiter may
+    /// stand before the next value. This is only done for a pattern whose matches have
+    /// a longest length: without one, each new search could read the rest of the text.
     pub fn matches<'pattern, 'text, 'edges>(
         &'pattern self,
         text: &'text str,
@@ -136,8 +145,17 @@ impl WordEdgeRegex {
     ) -> impl Iterator<Item = WordEdgeMatch<'text>> + use<'pattern, 'text, 'edges> {
         let use_captures = group != 0 || or_whole;
         let whole = (edges.is_none() && !use_captures).then(|| self.original.find_iter(text));
-        let captured = (edges.is_none() && use_captures).then(|| self.original.captures_iter(text));
+        let captured = (edges.is_none() && or_whole).then(|| self.original.captures_iter(text));
+        let values = (edges.is_none() && group != 0 && !or_whole).then(|| {
+            each_value(text, 0..text.len(), self.bounded, move |from| {
+                let caps = self.original.captures_at(text, from)?;
+                let value = caps.get(group);
+                Some((caps.get_match().range(), value.map(|m| m.range()), value))
+            })
+            .flatten()
+        });
         let extra = self.relaxed.as_ref().zip(edges);
+        let bounded = self.bounded;
         whole
             .into_iter()
             .flatten()
@@ -145,6 +163,7 @@ impl WordEdgeRegex {
                 caps.get(group)
                     .or_else(|| or_whole.then(|| caps.get_match()))
             }))
+            .chain(values.into_iter().flatten())
             .map(move |matched| WordEdgeMatch {
                 text,
                 start: matched.start(),
@@ -155,9 +174,33 @@ impl WordEdgeRegex {
                     .ranges(text, extra.max_len)
                     .into_iter()
                     .flat_map(move |range| {
-                        extra
-                            .regex
-                            .captures_iter(Input::new(text).span(range))
+                        let only_value = group != 0 && !or_whole;
+                        let plain = (!only_value).then(|| {
+                            extra
+                                .regex
+                                .captures_iter(Input::new(text).span(range.clone()))
+                        });
+                        let values = only_value.then(|| {
+                            let mut caps = extra.regex.create_captures();
+                            let end = range.end;
+                            each_value(text, range, bounded, move |from| {
+                                let input = Input::new(text).span(from..end);
+                                extra.regex.search_captures(&input, &mut caps);
+                                let value = extra
+                                    .groups
+                                    .get(group)
+                                    .and_then(|&slot| caps.get_group(slot));
+                                Some((
+                                    caps.get_match()?.range(),
+                                    value.map(|v| v.range()),
+                                    caps.clone(),
+                                ))
+                            })
+                        });
+                        plain
+                            .into_iter()
+                            .flatten()
+                            .chain(values.into_iter().flatten())
                             .filter_map(move |caps| {
                                 let mut used_edge = false;
                                 for edge in
@@ -185,6 +228,47 @@ impl WordEdgeRegex {
                     })
             }))
     }
+}
+
+/// The most bytes behind a value that the next match may use again. It is enough
+/// for a delimiter, and short, so a long rest of a match is never searched twice.
+pub(crate) const SHARED_DELIMITER: usize = 4;
+
+/// Walk the matches in `range`, as the iterators of the regex crates do, but go on
+/// where the value ended if only a delimiter follows it and `again` is set. `search` returns the match
+/// from an offset on, its value, and what to pass on.
+fn each_value<T, S>(
+    text: &str,
+    range: Range<usize>,
+    again: bool,
+    mut search: S,
+) -> impl Iterator<Item = T> + use<'_, T, S>
+where
+    S: FnMut(usize) -> Option<(Range<usize>, Option<Range<usize>>, T)>,
+{
+    let mut from = range.start;
+    let mut last_end = None;
+    std::iter::from_fn(move || loop {
+        if from > range.end {
+            return None;
+        }
+        let (whole, value, item) = search(from)?;
+        if whole.is_empty() && last_end == Some(whole.end) {
+            // An empty match right behind the last one is none.
+            from += text[from..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        last_end = Some(whole.end);
+        from = match value {
+            Some(value)
+                if again && value.end > from && whole.end - value.end <= SHARED_DELIMITER =>
+            {
+                value.end
+            }
+            _ => whole.end,
+        };
+        return Some(item);
+    })
 }
 
 impl RelaxedRegex {
@@ -249,6 +333,48 @@ mod tests {
         assert_eq!(hit.as_str(), "１2");
         assert_eq!(hit.start(), "税TAX-".len());
         assert_eq!(regex.matches("税TAX-１２番号", 2, false, None).count(), 0);
+    }
+
+    #[test]
+    fn a_delimiter_after_one_value_may_stand_before_the_next() {
+        let values = |pattern: &str, text: &str, relaxed: bool| {
+            let edges = relaxed.then(|| RelaxedWordEdges::new(text));
+            WordEdgeRegex::new(pattern)
+                .unwrap()
+                .matches(text, 1, false, edges.as_ref())
+                .map(|m| m.as_str().to_string())
+                .collect::<Vec<_>>()
+        };
+        let pattern = r"(?:^|[^a-z0-9])([a-z][0-9]{3})(?:[^a-z0-9]|$)";
+        assert_eq!(
+            values(pattern, "a123,b456\nc789", false),
+            ["a123", "b456", "c789"]
+        );
+        // The group may be empty or missing, also beside longer characters.
+        assert_eq!(values(r"(x*)", "éx", false), ["", "x"]);
+        assert_eq!(values(r"é|(x)", "ééx", false), ["x"]);
+        assert_eq!(
+            values(r"(?:^|,|号)\b([0-9]{3})(?:,|号|$)", "号123号456号", true),
+            ["123", "456"]
+        );
+        // What follows a value is searched again only if it is short.
+        assert_eq!(values("(a)a*$", &"a".repeat(1 << 20), false).len(), 1);
+        // Nor after a value of a pattern that may read on to the end each time: at
+        // every colon this one looks for a `Z`.
+        let pattern = r"(?:a|:(?:[ax:]*Z)?a)(x):";
+        let text = "ax:".repeat(1 << 18);
+        assert_eq!(values(pattern, &text, false).len(), 1 << 18);
+    }
+
+    #[test]
+    fn whole_matches_are_those_of_the_original_iterator() {
+        let text = "前a後";
+        let regex = WordEdgeRegex::new(r"(?:\b[ax]|\b)").unwrap();
+        let spans: Vec<_> = regex
+            .matches(text, 0, false, Some(&RelaxedWordEdges::new(text)))
+            .map(|m| (m.start(), m.end()))
+            .collect();
+        assert_eq!(spans, [(3, 4)]);
     }
 
     #[test]

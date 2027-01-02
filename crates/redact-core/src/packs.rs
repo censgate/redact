@@ -2,10 +2,10 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file
 // in the project root for license information.
 
-//! Runtime loading of YAML pattern packs into a [`redact_core::Recognizer`].
+//! Runtime loading of YAML pattern packs into a [`Recognizer`](crate::Recognizer).
 //!
-//! Operators point the gateway at files or directories under `packs.paths`. Each
-//! YAML document follows the public pattern-pack schema shipped in
+//! Callers name files or directories: the gateway under `packs.paths`, the
+//! command line with `--pattern-pack`. Each YAML document follows the public pattern-pack schema shipped in
 //! `/patterns/**/*.yaml`. Patterns are compiled once at load time; a single
 //! bad third-party regex is skipped (and reported) rather than taking the
 //! process down.
@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
-use redact_core::recognizers::word_edges::{RelaxedWordEdges, WordEdgeRegex};
-use redact_core::types::{EntityType, RecognizerResult};
-use redact_core::{ceil_char_boundary, floor_char_boundary, Recognizer};
+use crate::recognizers::word_edges::{RelaxedWordEdges, WordEdgeRegex, SHARED_DELIMITER};
+use crate::types::{EntityType, RecognizerResult};
+use crate::{ceil_char_boundary, floor_char_boundary, Recognizer};
 
 fn default_true() -> bool {
     true
@@ -57,6 +57,10 @@ pub enum PackError {
     },
 }
 
+/// The loader once lived in the gateway. Its warnings keep that name, so that a log
+/// filter for the gateway still shows them.
+const LOG_TARGET: &str = "redact_gateway::packs";
+
 impl PackError {
     fn log(&self, path_index: Option<usize>, file_index: Option<usize>) {
         let (kind, message) = match self {
@@ -65,6 +69,7 @@ impl PackError {
             Self::Parse { .. } => return,
         };
         tracing::warn!(
+            target: LOG_TARGET,
             component = "pattern_pack",
             setting = "packs.paths",
             kind,
@@ -93,7 +98,7 @@ pub struct PackLoadReport {
 /// A deserialized YAML pattern pack document.
 ///
 /// Unknown top-level fields are ignored so third-party packs can carry
-/// extra metadata without breaking the gateway.
+/// extra metadata without breaking the loader.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct PatternPack {
     /// Optional logical name; when absent, loaders derive one from the
@@ -152,7 +157,7 @@ pub struct PatternDefinition {
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Optional entropy gate. Only `"generic"` is accepted; those rules call
-    /// [`redact_core::evaluate_generic_candidate`] and cannot skip the LHS
+    /// [`crate::evaluate_generic_candidate`] and cannot skip the LHS
     /// keyword / denylist / exclusion checks.
     #[serde(default)]
     pub entropy: Option<String>,
@@ -306,6 +311,7 @@ fn load_pack_document(
     let mut pack: PatternPack = serde_norway::from_str(yaml).map_err(|err| {
         let location = err.location();
         tracing::warn!(
+            target: LOG_TARGET,
             component = "pattern_pack",
             setting = "packs.paths",
             kind = "parse",
@@ -394,6 +400,223 @@ pub fn load_packs(
     ))
 }
 
+/// The settings a rule may have, as [`PatternDefinition`] reads them.
+const RULE_SETTINGS: &[&str] = &[
+    "id",
+    "regex",
+    "name",
+    "category",
+    "entity_type",
+    "confidence",
+    "description",
+    "examples",
+    "replacement",
+    "enabled",
+    "entropy",
+    "value_group",
+];
+
+/// Load packs for a caller that has to know that every rule is there.
+///
+/// Like [`load_packs`], with one recognizer for each file, but no enabled rule
+/// is silently skipped. An enabled rule that doesn't compile, unknown rule
+/// settings, conflicting capture settings, possibly empty or repeated value
+/// groups, files without enabled rules, and directories without packs are errors.
+/// A consuming suffix after the value
+/// requires a bounded regex and takes at most four bytes, unless the regex
+/// requires a line or text start and no part of it can consume a line break.
+/// Each file is read once, so what was checked is what runs.
+///
+/// These checks do not prove coverage or search cost. Keep a shared delimiter
+/// outside the value group (`(?:^|%)([A-Z]{4}%)` can miss the next value), and bound
+/// repetitions, including optional tails (`(X[^\n]*Z|X)` can rescan a long line).
+///
+/// # Errors
+/// Returns the first problem found. It names the file and the rule.
+pub fn load_packs_in_full(paths: &[PathBuf]) -> Result<Vec<PackRecognizer>, PackError> {
+    let mut files = Vec::new();
+    for path in paths {
+        let before = files.len();
+        collect_yaml_files(path, &mut files)?;
+        if files.len() == before {
+            return Err(unusable(path, "no pattern pack in it"));
+        }
+    }
+    files.sort();
+    files.dedup();
+    let mut recognizers = Vec::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        let yaml = read_pack(file)?;
+        check_rules(file, &yaml)?;
+        let mut report = PackLoadReport::default();
+        let mut compiled = Vec::new();
+        let name = compile_pack(file, &yaml, index + 1, &mut report, &mut compiled)?;
+        if let Some(problem) = report.errors.first() {
+            return Err(unusable(file, problem));
+        }
+        if compiled.is_empty() {
+            return Err(unusable(file, "no enabled pattern in it"));
+        }
+        recognizers.push(PackRecognizer::from_compiled(vec![name], compiled));
+    }
+    Ok(recognizers)
+}
+
+fn unusable(path: &Path, problem: &str) -> PackError {
+    PackError::Parse {
+        origin: path.display().to_string(),
+        message: problem.to_string(),
+    }
+}
+
+fn read_pack(file: &Path) -> Result<String, PackError> {
+    fs::read_to_string(file).map_err(|source| PackError::Io {
+        path: file.to_path_buf(),
+        source,
+    })
+}
+
+fn check_rules(file: &Path, yaml: &str) -> Result<(), PackError> {
+    #[derive(Deserialize)]
+    struct Rules {
+        #[serde(default)]
+        patterns: Vec<std::collections::BTreeMap<String, serde_norway::Value>>,
+    }
+    let pack: Rules = serde_norway::from_str(yaml).map_err(|e| unusable(file, &e.to_string()))?;
+    for (index, rule) in pack.patterns.iter().enumerate() {
+        let problem = |what: &str| unusable(file, &format!("rule {}: {what}", index + 1));
+        if let Some(setting) = rule
+            .keys()
+            .find(|name| !RULE_SETTINGS.contains(&name.as_str()))
+        {
+            return Err(problem(&format!("unknown setting `{setting}`")));
+        }
+        let value_group = rule.get("value_group").filter(|v| !v.is_null());
+        let entropy = rule
+            .get("entropy")
+            .filter(|v| !v.is_null() && v.as_str() != Some(""));
+        // An entropy rule always takes the first group.
+        let group = match (value_group, entropy) {
+            (Some(_), Some(_)) => {
+                return Err(problem("`value_group` and `entropy` exclude each other"))
+            }
+            (Some(group), None) => group.as_u64(),
+            (None, Some(_)) => Some(1),
+            (None, None) => Some(0),
+        };
+        let regex = rule.get("regex").and_then(serde_norway::Value::as_str);
+        if let (Some(group), Some(regex)) = (group, regex) {
+            if may_be_empty(regex, group) {
+                return Err(problem("the value it takes may be empty"));
+            }
+            if may_hide_the_next(regex, group) {
+                return Err(problem(
+                    "a second value right behind the first could be missed: let at most 4 bytes \
+                     follow the value, don't repeat its group, and give the rule a longest length, \
+                     such as `{1,500}` instead of `+`",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a match can leave `group` empty or unset, which would leave the value in
+/// the text. Group 0 is the whole match. An expression that can't be read is
+/// reported where it is compiled.
+fn may_be_empty(regex: &str, group: u64) -> bool {
+    use regex_syntax::hir::{Hir, HirKind};
+    /// The least length of the group in any match, or `None` if one can lack it.
+    fn least(hir: &Hir, group: u64) -> Option<usize> {
+        match hir.kind() {
+            HirKind::Capture(capture) if u64::from(capture.index) == group => {
+                capture.sub.properties().minimum_len()
+            }
+            HirKind::Capture(capture) => least(&capture.sub, group),
+            HirKind::Repetition(repeat) if repeat.min > 0 => least(&repeat.sub, group),
+            HirKind::Concat(parts) => parts.iter().find_map(|part| least(part, group)),
+            HirKind::Alternation(parts) => parts
+                .iter()
+                .map(|part| least(part, group))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|lengths| lengths.into_iter().min()),
+            _ => None,
+        }
+    }
+    let Ok(hir) = regex_syntax::parse(regex) else {
+        return false;
+    };
+    let least = if group == 0 {
+        hir.properties().minimum_len()
+    } else {
+        least(&hir, group)
+    };
+    least.unwrap_or(0) == 0
+}
+
+/// Whether a match can take so much behind its value that the next value is missed.
+/// The search starts again behind a value only if no more than a delimiter follows
+/// it and the match has a longest length, and a repeated group gives its last value.
+fn may_hide_the_next(regex: &str, group: u64) -> bool {
+    use regex_syntax::hir::{Class, Hir, HirKind, Look};
+    fn can_consume(hir: &Hir, ch: u8) -> bool {
+        match hir.kind() {
+            HirKind::Literal(literal) => literal.0.contains(&ch),
+            HirKind::Class(Class::Bytes(class)) => class
+                .iter()
+                .any(|range| (range.start()..=range.end()).contains(&ch)),
+            HirKind::Class(Class::Unicode(class)) => class
+                .iter()
+                .any(|range| (range.start()..=range.end()).contains(&char::from(ch))),
+            kind => kind.subs().iter().any(|sub| can_consume(sub, ch)),
+        }
+    }
+    /// The most bytes of a match behind the group: `None` if the group isn't in here,
+    /// and `Some(None)` if there is no limit or the group can repeat.
+    fn behind(hir: &Hir, group: u64, single_line: bool) -> Option<Option<usize>> {
+        match hir.kind() {
+            HirKind::Capture(capture) if u64::from(capture.index) == group => Some(Some(0)),
+            HirKind::Capture(capture) => behind(&capture.sub, group, single_line),
+            HirKind::Repetition(repeat) => behind(&repeat.sub, group, single_line)
+                .map(|most| most.filter(|_| repeat.max == Some(1))),
+            HirKind::Concat(parts) => parts.iter().enumerate().find_map(|(at, part)| {
+                let inside = behind(part, group, single_line)?;
+                if single_line {
+                    return Some(inside);
+                }
+                Some(parts[at + 1..].iter().fold(inside, |sum, next| {
+                    sum?.checked_add(next.properties().maximum_len()?)
+                }))
+            }),
+            HirKind::Alternation(parts) => parts
+                .iter()
+                .filter_map(|part| behind(part, group, single_line))
+                .reduce(|a, b| Some(a?.max(b?))),
+            _ => None,
+        }
+    }
+    if group == 0 {
+        return false;
+    }
+    let Ok(hir) = regex_syntax::parse(regex) else {
+        return false;
+    };
+    let prefix = hir.properties().look_set_prefix();
+    let single_line = [Look::Start, Look::StartLF, Look::StartCRLF]
+        .into_iter()
+        .any(|anchor| {
+            // A `\r` ends a line only for a rule in CRLF mode.
+            prefix.contains(anchor)
+                && !can_consume(&hir, b'\n')
+                && (anchor != Look::StartCRLF || !can_consume(&hir, b'\r'))
+        });
+    match behind(&hir, group, single_line) {
+        Some(Some(0)) | None => false,
+        Some(Some(most)) => most > SHARED_DELIMITER || hir.properties().maximum_len().is_none(),
+        Some(None) => true,
+    }
+}
+
 fn collect_yaml_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), PackError> {
     if !path.exists() {
         return Err(PackError::PathNotFound(path.to_path_buf()));
@@ -454,22 +677,29 @@ fn load_pack_file(
     compiled: &mut Vec<CompiledPattern>,
     pack_names: &mut BTreeSet<String>,
 ) -> Result<(), PackError> {
-    let yaml = fs::read_to_string(path).map_err(|source| PackError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let yaml = read_pack(path)?;
+    pack_names.insert(compile_pack(path, &yaml, file_index, report, compiled)?);
+    report.packs_loaded += 1;
+    report.sources.push(path.to_path_buf());
+    Ok(())
+}
+
+/// Compile the rules of the pack in `yaml`, and return its name.
+fn compile_pack(
+    path: &Path,
+    yaml: &str,
+    file_index: usize,
+    report: &mut PackLoadReport,
+    compiled: &mut Vec<CompiledPattern>,
+) -> Result<String, PackError> {
     let origin = path.display().to_string();
-    let pack = load_pack_document(&yaml, &origin, Some(file_index))?;
+    let pack = load_pack_document(yaml, &origin, Some(file_index))?;
     let pack_name = pack
         .name
         .clone()
         .unwrap_or_else(|| pack_name_from_origin(&origin));
-
     compile_pack_patterns(&pack_name, &pack, file_index, report, compiled);
-    report.packs_loaded += 1;
-    report.sources.push(path.to_path_buf());
-    pack_names.insert(pack_name);
-    Ok(())
+    Ok(pack_name)
 }
 
 fn compile_pack_patterns(
@@ -489,6 +719,7 @@ fn compile_pack_patterns(
             Some("generic") => true,
             Some(other) => {
                 tracing::warn!(
+                    target: LOG_TARGET,
                     component = "pattern_pack",
                     field = "entropy",
                     kind = "unsupported_mode",
@@ -508,6 +739,7 @@ fn compile_pack_patterns(
             Ok(regex) => {
                 if entropy_generic && regex.original().captures_len() < 2 {
                     tracing::warn!(
+                        target: LOG_TARGET,
                         component = "pattern_pack",
                         field = "regex",
                         kind = "missing_capture_group",
@@ -525,6 +757,7 @@ fn compile_pack_patterns(
                 if let Some(group) = pattern.value_group {
                     if group == 0 || group >= regex.original().captures_len() {
                         tracing::warn!(
+                            target: LOG_TARGET,
                             component = "pattern_pack",
                             field = "value_group",
                             kind = "out_of_range",
@@ -553,6 +786,7 @@ fn compile_pack_patterns(
             }
             Err(err) => {
                 tracing::warn!(
+                    target: LOG_TARGET,
                     component = "pattern_pack",
                     field = "regex",
                     kind = "invalid_regex",
@@ -710,11 +944,9 @@ impl Recognizer for PackRecognizer {
                         let surrounding_end =
                             ceil_char_boundary(text, (matched.end() + 24).min(text.len()));
                         let surrounding = &text[surrounding_start..surrounding_end];
-                        let Some(score) = redact_core::evaluate_generic_candidate(
-                            matched.as_str(),
-                            lhs,
-                            surrounding,
-                        ) else {
+                        let Some(score) =
+                            crate::evaluate_generic_candidate(matched.as_str(), lhs, surrounding)
+                        else {
                             continue;
                         };
                         score

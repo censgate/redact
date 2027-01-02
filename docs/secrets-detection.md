@@ -102,6 +102,12 @@ List compiled types (source of truth for facts):
 redact --format json list-entities
 ```
 
+## Every match is reported
+
+When two matches overlap, the stronger one is reported whole, and the rest of the
+other one as a piece of its own. So whoever replaces every reported place leaves
+nothing of either behind. A piece has no `text`.
+
 ## Compiled-in named types (Phase 2)
 
 In addition to the Phase 1 prefixes: `HUGGINGFACE_TOKEN`, `DATABRICKS_TOKEN`, `DIGITALOCEAN_TOKEN`, `NOTION_API_KEY`, `PERPLEXITY_API_KEY`, `HTTP_BASIC_AUTH` (hand-rolled base64 decode, canonical padding including unused bits, `user:password` both non-empty). GitLab keeps `glpat-` length 20 and adds gitleaks-closed routable / `glcbt-` / `glagent-` / `gloas-` / `gldt-` / `glft-` / `glptt-` shapes. AWS Bedrock (`ABSK…` and the short-lived `bedrock-api-key-YmVk…` literal) is an `AWS_ACCESS_KEY` alternation. Trailing `=` uses a delimiter class rather than `\\b`.

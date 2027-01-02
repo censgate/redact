@@ -89,7 +89,8 @@
       "--file",
       "--format",
       "--help",
-      "--language"
+      "--language",
+      "--pattern-pack"
     ],
     "anonymize": [
       "--disable",
@@ -98,12 +99,14 @@
       "--format",
       "--help",
       "--language",
+      "--pattern-pack",
       "--strategy"
     ],
     "list-entities": [
       "--format",
       "--help",
-      "--language"
+      "--language",
+      "--pattern-pack"
     ]
   },
   "workspace_version": "0.14.1",

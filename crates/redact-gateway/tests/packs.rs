@@ -6,7 +6,10 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use redact_core::packs::load_pack_str;
+use redact_core::recognizers::word_edges::WordEdgeRegex;
 use redact_core::types::EntityType;
 use redact_core::{AnalyzerEngine, Recognizer};
 use redact_gateway::packs::{load_packs, PackError};
@@ -367,4 +370,111 @@ fn optional_providers_v1_loads_explicitly_and_stays_off_the_tree_walk() {
         }),
         "tree walk must not load providers-v1: {walked_hits:?}"
     );
+}
+
+#[test]
+fn every_shipped_pack_loads_in_full() {
+    let optional = repo_patterns_dir().join("optional");
+    for dir in [repo_patterns_dir(), optional] {
+        let packs = redact_gateway::packs::load_packs_in_full(&[dir]).expect("shipped packs");
+        assert!(!packs.is_empty());
+    }
+}
+
+#[test]
+#[cfg_attr(
+    tarpaulin,
+    ignore = "the coverage tool interrupts the searches that are timed"
+)]
+fn shipped_rules_load_and_search_hostile_text_below_quadratic_time() {
+    let root = repo_patterns_dir();
+    let mut dirs = vec![root.clone(), root.join("optional")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).expect("patterns directory") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                if path != root.join("optional") {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("yaml" | "yml")
+            ) {
+                continue;
+            }
+            let yaml = std::fs::read_to_string(&path).expect("read shipped pack");
+            let pack =
+                load_pack_str(&yaml, &path.display().to_string()).expect("parse shipped pack");
+            let loaded = redact_gateway::packs::load_packs_in_full(std::slice::from_ref(&path))
+                .expect("load shipped pack in full");
+            assert_eq!(
+                loaded[0].pattern_count(),
+                pack.patterns.iter().filter(|rule| rule.enabled).count()
+            );
+
+            for rule in pack.patterns {
+                let regex = WordEdgeRegex::new(&rule.regex).expect(&rule.id);
+                let group = if rule.entropy.as_deref() == Some("generic") {
+                    1
+                } else {
+                    rule.value_group.unwrap_or(0)
+                };
+                let source = rule
+                    .regex
+                    .trim_start_matches("(?i)")
+                    .trim_start_matches(r"\b")
+                    .trim_start_matches('^');
+                let prefix: String = source
+                    .strip_prefix("(?:")
+                    .unwrap_or_else(|| source.trim_start_matches('('))
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || "_:/=-".contains(*ch))
+                    .collect();
+                let chunk = format!("X a. key= https:// eyJ    {prefix}Xx09._- ");
+                let small = chunk.repeat((64 * 1024) / chunk.len());
+                let large = small.repeat(4);
+                let search = |text: &str| {
+                    let start = Instant::now();
+                    std::hint::black_box(regex.matches(text, group, false, None).count());
+                    start.elapsed()
+                };
+                let timings: Vec<_> = (0..3).map(|_| (search(&small), search(&large))).collect();
+                let small_time = timings.iter().map(|(small, _)| *small).min().unwrap();
+                let large_time = timings.iter().map(|(_, large)| *large).min().unwrap();
+                assert!(
+                    large_time <= small_time * 10 + Duration::from_millis(2),
+                    "{} / {}: 64 KiB {small_time:?}, 256 KiB {large_time:?}",
+                    path.display(),
+                    rule.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn strict_pack_accepts_line_anchored_values_with_horizontal_suffixes() {
+    let dir = tempdir().expect("temp dir");
+    let path = dir.path().join("line.yaml");
+    for (regex, accepts) in [
+        (r"(?m)^secret=([A-Z]+)[ \t]*$", true),
+        (r"(?m)^secret=([A-Z]+).*$", true),
+        (r"(?mR)^secret=([A-Z]+)[ \t]*$", true),
+        (r"(?mR)^secret=([A-Z]+)[ \r]*$", false),
+        (r"(?m)^secret=([A-Z]+)\s*$", false),
+        (r"(?m)^.*\nsecret=([A-Z]+)[ \t]*$", false),
+    ] {
+        std::fs::write(&path, format!("patterns:\n  - id: line_secret\n    regex: '{regex}'\n    value_group: 1\n    entropy: ''\n")).expect("write pack");
+        let loaded = redact_gateway::packs::load_packs_in_full(std::slice::from_ref(&path));
+        if accepts {
+            let hits = loaded.expect("line-anchored pack")[0]
+                .analyze("secret=FIRST  \nsecret=SECOND\t", "en")
+                .expect("search pack");
+            assert_eq!(hits.len(), 2);
+        } else {
+            assert!(loaded.is_err(), "accepted {regex}");
+        }
+    }
 }

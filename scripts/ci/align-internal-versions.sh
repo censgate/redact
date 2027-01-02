@@ -663,7 +663,7 @@ for needle in ("pbkdf2 =", "uuid ="):
     if line_with(root, needle) != line_with(source_root, needle):
         sys.exit(f"external dependency changed: {needle}")
 for name in ("redact-core", "redact-ner", "redact-token-store"):
-    needle = f'{name} = {{ path = "../{name}", version = "{target}" }}'
+    needle = f'{name} = {{ path = "../{name}", version = "{target}"'
     if needle not in gateway:
         sys.exit(f"gateway pin not aligned: {name}")
 if wasm != source_wasm:

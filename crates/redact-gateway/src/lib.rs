@@ -45,7 +45,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod openai;
-pub mod packs;
+pub use redact_core::packs;
 pub mod policy;
 pub mod proxy;
 pub mod redact;

@@ -38,6 +38,8 @@ categories = ["text-processing", "web-programming", "wasm"]
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "deny"
+# The coverage tool sets `tarpaulin`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tarpaulin)"] }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
@@ -66,6 +68,7 @@ regex-syntax = "0.8"
 lazy_static = "1.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_norway = "0.9"
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
