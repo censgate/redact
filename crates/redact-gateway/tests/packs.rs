@@ -539,6 +539,93 @@ fn infrastructure_pack() -> redact_gateway::packs::PackRecognizer {
     recognizer.expect("infrastructure-v1 should compile")
 }
 
+fn assert_infrastructure_span(
+    pack: &redact_gateway::packs::PackRecognizer,
+    kind: &str,
+    text: &str,
+    secret: &str,
+) {
+    let start = text.find(secret).expect("the sample holds its secret");
+    let end = start + secret.len();
+    let hits = pack.analyze(text, "en").expect("analyze");
+    assert!(
+        hits.iter()
+            .any(|hit| hit.entity_type.as_str() == kind && hit.start == start && hit.end == end)
+            && hits.iter().all(|hit| hit.start >= start && hit.end <= end),
+        "{kind} in {text:?}: {hits:?}"
+    );
+}
+
+fn encode_link(link: &str, lower: bool) -> String {
+    use std::fmt::Write;
+
+    let mut encoded = String::new();
+    for byte in link.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else if lower {
+            write!(encoded, "%{byte:02x}").expect("format into string");
+        } else {
+            write!(encoded, "%{byte:02X}").expect("format into string");
+        }
+    }
+    encoded
+}
+
+#[test]
+fn infrastructure_links_are_found_inside_json_and_other_links() {
+    let pack = infrastructure_pack();
+    let raw_signature = format!("{}+/", "aB3d".repeat(10) + "E");
+    let discord_token = format!("{}A-_", "aB3d".repeat(49) + "Z");
+    let discord = format!(
+        "https://discord.com/api/v10/webhooks/{}/{discord_token}",
+        "1234567890".repeat(2)
+    );
+    let samples = infrastructure_samples().into_iter().filter(|(kind, _, _)| {
+        matches!(
+            *kind,
+            "TEAMS_WEBHOOK" | "DISCORD_WEBHOOK" | "AZURE_SAS_SIGNATURE"
+        )
+    });
+    let extra = [
+        ("DISCORD_WEBHOOK", discord.clone(), discord),
+        (
+            "AZURE_SAS_SIGNATURE",
+            raw_signature.clone(),
+            format!("https://example.test/file?sig={raw_signature}&x=1"),
+        ),
+        (
+            "AZURE_SAS_SIGNATURE",
+            format!("{raw_signature}="),
+            format!("https://example.test/file?sig={raw_signature}=&x=1"),
+        ),
+    ];
+    for (kind, secret, text) in samples.chain(extra) {
+        let text = text.trim().strip_prefix("value: ").unwrap_or(text.trim());
+        let text = text
+            .strip_prefix("[file](")
+            .and_then(|link| link.strip_suffix(')'))
+            .unwrap_or(text);
+        let json = serde_json::json!({"url": text})
+            .to_string()
+            .replace('/', r"\/");
+        assert_infrastructure_span(&pack, kind, &json, &secret.replace('/', r"\/"));
+        for lower in [false, true] {
+            let nested = |value: &str| {
+                let mut encoded = encode_link(value, lower);
+                if kind == "DISCORD_WEBHOOK" {
+                    encoded = encoded
+                        .replace('-', if lower { "%2d" } else { "%2D" })
+                        .replace('_', if lower { "%5f" } else { "%5F" });
+                }
+                encoded
+            };
+            let outer = format!("https://example.test/redirect?url={}&outer=1", nested(text));
+            assert_infrastructure_span(&pack, kind, &outer, &nested(&secret));
+        }
+    }
+}
+
 #[test]
 fn infrastructure_credentials_are_found_whole() {
     let pack = infrastructure_pack();

@@ -205,7 +205,7 @@ patterns:
   - id: "opt_azure_signed_link"
     name: "Signature of a signed Azure link"
     entity_type: "AZURE_SAS_SIGNATURE"
-    regex: '(?i)[?&;]sig=([A-Za-z0-9/+%_-]{43,129}(?:=|%3D))(?:[^A-Za-z0-9/+%=_-]|%(?:[014-9A-F]|2[0-9AC-E]|3[0-9A-CEF]|$)|$)'
+    regex: '(?i)(?:[?&;]sig=|%(?:3F|26|3B)sig%3D)((?:[A-Za-z0-9/+_-]|\\/|%(?:25)?2[BF]){43}(?:=|%(?:25)?3D))(?:[^A-Za-z0-9/+%=_\\-]|\\(?:["''\\]|$)|%(?:[014-9A-F]|2[0-46-9AC-E]|3[0-9A-CEF]|$)|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -215,7 +215,7 @@ patterns:
   - id: "opt_azure_signed_link_unpadded"
     name: "Signature of a signed Azure link, without padding"
     entity_type: "AZURE_SAS_SIGNATURE"
-    regex: '(?i)[?&;]sig=((?:[A-Za-z0-9/+_-]|%2[BF]){43})(?:[^A-Za-z0-9/+%=_-]|%(?:[014-9A-F]|2[0-9AC-E]|3[0-9A-CEF]|$)|$)'
+    regex: '(?i)(?:[?&;]sig=|%(?:3F|26|3B)sig%3D)((?:[A-Za-z0-9/+_-]|\\/|%(?:25)?2[BF]){43})(?:[^A-Za-z0-9/+%=_\\-]|\\(?:["''\\]|$)|%(?:[014-9A-F]|2[0-46-9AC-E]|3[0-9A-CEF]|$)|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -224,7 +224,7 @@ patterns:
   - id: "opt_teams_webhook"
     name: "Microsoft Teams connector webhook"
     entity_type: "TEAMS_WEBHOOK"
-    regex: '(?i)(https://[a-z0-9-]{1,63}\.webhook\.office\.com/webhookb2/[a-f0-9-]{36}@[a-f0-9-]{36}/IncomingWebhook/[a-z0-9]{32}/[a-f0-9-]{36}(?:/[A-Za-z0-9_-]{0,256})?)(?:[^A-Za-z0-9_-]|$)'
+    regex: '(?i)(https(?::|%3A)(?:\\?/|%2F){2}[a-z0-9-]{1,63}\.webhook\.office\.com(?:\\?/|%2F)webhookb2(?:\\?/|%2F)[a-f0-9-]{36}(?:@|%40)[a-f0-9-]{36}(?:\\?/|%2F)IncomingWebhook(?:\\?/|%2F)[a-z0-9]{32}(?:\\?/|%2F)[a-f0-9-]{36}(?:(?:\\?/|%2F)[A-Za-z0-9_-]{0,256})?)(?:[^A-Za-z0-9_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -232,7 +232,7 @@ patterns:
   - id: "opt_discord_webhook"
     name: "Discord webhook"
     entity_type: "DISCORD_WEBHOOK"
-    regex: '(?i)(https://(?:[a-z]{1,63}\.)?discord(?:app)?\.com/api/(?:v[0-9]{1,10}/)?webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,200})(?:[^A-Za-z0-9_-]|$)'
+    regex: '(?i)(https(?::|%3A)(?:\\?/|%2F){2}(?:[a-z]{1,63}\.)?discord(?:app)?\.com(?:\\?/|%2F)api(?:\\?/|%2F)(?:v[0-9]{1,10}(?:\\?/|%2F))?webhooks(?:\\?/|%2F)[0-9]{17,20}(?:\\?/|%2F)(?:[A-Za-z0-9_-]|%2D|%5F){60,200})(?:[^A-Za-z0-9_%-]|%(?:[01346-9A-F]|2[0-9A-CEF]|5[0-9A-E]|$)|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
