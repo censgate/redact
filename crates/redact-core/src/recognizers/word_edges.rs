@@ -128,9 +128,9 @@ impl WordEdgeRegex {
     /// the whole match; a missing group is omitted unless `or_whole` is set.
     /// Pass the input's collected edges for the supplementary search.
     ///
-    /// When only a group is asked for, the next search starts where that group
-    /// ended. A pattern may take a delimiter after its value, and the same
-    /// delimiter may stand before the next value.
+    /// When only a group is asked for and no more than a delimiter follows it in the
+    /// match, the next search starts where that group ended. The same delimiter may
+    /// stand before the next value.
     pub fn matches<'pattern, 'text, 'edges>(
         &'pattern self,
         text: &'text str,
@@ -142,18 +142,12 @@ impl WordEdgeRegex {
         let whole = (edges.is_none() && !use_captures).then(|| self.original.find_iter(text));
         let captured = (edges.is_none() && or_whole).then(|| self.original.captures_iter(text));
         let values = (edges.is_none() && group != 0 && !or_whole).then(|| {
-            let mut from = 0;
-            std::iter::from_fn(move || loop {
-                if from > text.len() {
-                    return None;
-                }
+            each_value(text, 0..text.len(), move |from| {
                 let caps = self.original.captures_at(text, from)?;
                 let value = caps.get(group);
-                from = next_search(text, from, caps.get_match().end(), value.map(|m| m.end()));
-                if value.is_some() {
-                    return value;
-                }
+                Some((caps.get_match().range(), value.map(|m| m.range()), value))
             })
+            .flatten()
         });
         let extra = self.relaxed.as_ref().zip(edges);
         whole
@@ -174,61 +168,98 @@ impl WordEdgeRegex {
                     .ranges(text, extra.max_len)
                     .into_iter()
                     .flat_map(move |range| {
-                        let value_slot = (!or_whole && group != 0)
-                            .then(|| extra.groups.get(group).copied())
-                            .flatten();
-                        let mut from = range.start;
-                        let mut caps = extra.regex.create_captures();
-                        std::iter::from_fn(move || {
-                            if from > range.end {
-                                return None;
-                            }
-                            let input = Input::new(text).span(from..range.end);
-                            extra.regex.search_captures(&input, &mut caps);
-                            let whole = caps.get_match()?;
-                            let value = value_slot.and_then(|slot| caps.get_group(slot));
-                            from = next_search(text, from, whole.end(), value.map(|v| v.end));
-                            Some(caps.clone())
-                        })
-                        .filter_map(move |caps| {
-                            let mut used_edge = false;
-                            for edge in extra.edges.iter().filter_map(|&slot| caps.get_group(slot))
-                            {
-                                if edges.0.binary_search(&edge.start).is_err() {
+                        let only_value = group != 0 && !or_whole;
+                        let plain = (!only_value).then(|| {
+                            extra
+                                .regex
+                                .captures_iter(Input::new(text).span(range.clone()))
+                        });
+                        let values = only_value.then(|| {
+                            let mut caps = extra.regex.create_captures();
+                            let end = range.end;
+                            each_value(text, range, move |from| {
+                                let input = Input::new(text).span(from..end);
+                                extra.regex.search_captures(&input, &mut caps);
+                                let value = extra
+                                    .groups
+                                    .get(group)
+                                    .and_then(|&slot| caps.get_group(slot));
+                                Some((
+                                    caps.get_match()?.range(),
+                                    value.map(|v| v.range()),
+                                    caps.clone(),
+                                ))
+                            })
+                        });
+                        plain
+                            .into_iter()
+                            .flatten()
+                            .chain(values.into_iter().flatten())
+                            .filter_map(move |caps| {
+                                let mut used_edge = false;
+                                for edge in
+                                    extra.edges.iter().filter_map(|&slot| caps.get_group(slot))
+                                {
+                                    if edges.0.binary_search(&edge.start).is_err() {
+                                        return None;
+                                    }
+                                    used_edge = true;
+                                }
+                                if !used_edge {
                                     return None;
                                 }
-                                used_edge = true;
-                            }
-                            if !used_edge {
-                                return None;
-                            }
-                            let span = extra
-                                .groups
-                                .get(group)
-                                .and_then(|&slot| caps.get_group(slot))
-                                .or_else(|| if or_whole { caps.get_group(0) } else { None })?;
-                            Some(WordEdgeMatch {
-                                text,
-                                start: span.start,
-                                end: span.end,
+                                let span = extra
+                                    .groups
+                                    .get(group)
+                                    .and_then(|&slot| caps.get_group(slot))
+                                    .or_else(|| if or_whole { caps.get_group(0) } else { None })?;
+                                Some(WordEdgeMatch {
+                                    text,
+                                    start: span.start,
+                                    end: span.end,
+                                })
                             })
-                        })
                     })
             }))
     }
 }
 
-/// Where to search after a match that ended at `end` and whose value, if only
-/// that is asked for, ended at `value_end`. Always past `from`.
-fn next_search(text: &str, from: usize, end: usize, value_end: Option<usize>) -> usize {
-    match value_end {
-        Some(value_end) if value_end > from => value_end,
-        _ if end > from => end,
-        _ => text[from..]
-            .chars()
-            .next()
-            .map_or(text.len() + 1, |chr| from + chr.len_utf8()),
-    }
+/// The most bytes behind a value that the next match may use again. It is enough
+/// for a delimiter, and short, so a long rest of a match is never searched twice.
+const SHARED_DELIMITER: usize = 4;
+
+/// Walk the matches in `range`, as the iterators of the regex crates do, but go on
+/// where the value ended if only a delimiter follows it. `search` returns the match
+/// from an offset on, its value, and what to pass on.
+fn each_value<T, S>(
+    text: &str,
+    range: Range<usize>,
+    mut search: S,
+) -> impl Iterator<Item = T> + use<'_, T, S>
+where
+    S: FnMut(usize) -> Option<(Range<usize>, Option<Range<usize>>, T)>,
+{
+    let mut from = range.start;
+    let mut last_end = None;
+    std::iter::from_fn(move || loop {
+        if from > range.end {
+            return None;
+        }
+        let (whole, value, item) = search(from)?;
+        if whole.is_empty() && last_end == Some(whole.end) {
+            // An empty match right behind the last one is none.
+            from += text[from..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        last_end = Some(whole.end);
+        from = match value {
+            Some(value) if value.end > from && whole.end - value.end <= SHARED_DELIMITER => {
+                value.end
+            }
+            _ => whole.end,
+        };
+        return Some(item);
+    })
 }
 
 impl RelaxedRegex {
@@ -311,12 +342,25 @@ mod tests {
             ["a123", "b456", "c789"]
         );
         // The group may be empty or missing, also beside longer characters.
-        assert_eq!(values(r"(x*)", "éx", false), ["", "x", ""]);
+        assert_eq!(values(r"(x*)", "éx", false), ["", "x"]);
         assert_eq!(values(r"é|(x)", "ééx", false), ["x"]);
         assert_eq!(
             values(r"(?:^|,|号)\b([0-9]{3})(?:,|号|$)", "号123号456号", true),
             ["123", "456"]
         );
+        // What follows a value is searched again only if it is short.
+        assert_eq!(values("(a)a*$", &"a".repeat(1 << 20), false).len(), 1);
+    }
+
+    #[test]
+    fn whole_matches_are_those_of_the_original_iterator() {
+        let text = "前a後";
+        let regex = WordEdgeRegex::new(r"(?:\b[ax]|\b)").unwrap();
+        let spans: Vec<_> = regex
+            .matches(text, 0, false, Some(&RelaxedWordEdges::new(text)))
+            .map(|m| (m.start(), m.end()))
+            .collect();
+        assert_eq!(spans, [(3, 4)]);
     }
 
     #[test]

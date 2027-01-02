@@ -55,16 +55,16 @@ pub fn validate_database_url(value: &str) -> f32 {
             .iter()
             .any(|name| text.contains(name))
     };
-    let separators = ['?', '&', ';'];
-    let more = place
-        .split_once(separators)
-        .is_some_and(|(_, query)| names_a_secret(query))
+    // Behind the place: the query, and what some drivers take instead of one.
+    // An encoded part may hold any name.
+    let more = place.contains('%')
         || place
-            .split(separators)
-            .flat_map(|part| part.split('/'))
+            .find(['?', '&', ';', '='])
+            .is_some_and(|at| names_a_secret(&place[at..]))
+        || place
+            .split(['?', '&', ';', '/'])
             .filter_map(|part| part.split_once('='))
-            // An encoded name may be any name.
-            .any(|(name, _)| name.contains('%') || names_a_secret(name));
+            .any(|(name, _)| names_a_secret(name));
     if is_placeholder(password) && !more {
         0.0
     } else {
@@ -96,9 +96,10 @@ fn is_placeholder(password: &str) -> bool {
         && password
             .split('_')
             .any(|word| matches!(word, "PASSWORD" | "PASSWD" | "PASS" | "PWD"));
+    // In a shell, what follows a `-` in `${DB_PASSWORD-…}` is a default.
     shell
         || capitals
-        || named("${", "}")
+        || (named("${", "}") && !password.contains('-'))
         || named("{{", "}}")
         || named("{", "}")
         || named("<", ">")
@@ -602,7 +603,9 @@ mod tests {
             "postgres://app:password@db/app",
             "postgres://app:changeme@db/app",
             "postgres://app:${DB_PASSWORD:-hunter2}@db/app",
+            "postgres://app:${DB_PASSWORD-hunter2}@db/app",
             "postgres://app:${DB_PASSWORD}hunter2@db/app",
+            "mongodb://app:${DB_PASSWORD}@db/app?authMechanismProperties=AWS_SESSION_%54OKEN%3Ahunter2",
             "postgres://app:$ecret1@db/app",
             "postgres://app:{a!b}@db/app",
             "postgres://app:xxxy@db/app",

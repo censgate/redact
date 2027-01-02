@@ -67,7 +67,7 @@ patterns:
         )
         (?:\.[A-Za-z0-9]{5})?
       )
-      (?:[^A-Za-z0-9_(.]|\.(?:\s|$)|$)
+      (?:[^A-Za-z0-9_(.]|\.(?:["'`)\]}>*]|\s|$)|$)
     value_group: 1
     confidence: 0.90
     enabled: true
@@ -75,7 +75,7 @@ patterns:
   - id: "opt_vault_legacy_token_named"
     name: "Vault or OpenBao token without the hv prefix, after its name"
     entity_type: "HASHICORP_VAULT_TOKEN"
-    regex: '(?i)(?:vault|bao|token)[A-Za-z0-9_-]{0,20}["'']?\s{0,3}[:=]\s{0,3}["'']?([sr]\.[A-Za-z0-9]{24}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_(.]|\.(?:\s|$)|$)'
+    regex: '(?i)(?:vault|bao|token)[A-Za-z0-9_-]{0,20}["'']?\s{0,3}[:=]\s{0,3}["'']?([sr]\.[A-Za-z0-9]{24}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_(.]|\.(?:["''`)\]}>*]|\s|$)|$)'
     value_group: 1
     confidence: 0.90
     enabled: true
@@ -84,7 +84,7 @@ patterns:
   - id: "opt_vault_legacy_batch_token"
     name: "Vault or OpenBao batch token without the hv prefix"
     entity_type: "HASHICORP_VAULT_TOKEN"
-    regex: '(?:^|[^A-Za-z0-9_.-])(b\.[A-Za-z0-9_-]{90,500}={0,2}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_=(.-]|\.(?:\s|$)|$)'
+    regex: '(?:^|[^A-Za-z0-9_.-])(b\.[A-Za-z0-9_-]{90,500}={0,2}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_=(.-]|\.(?:["''`)\]}>*]|\s|$)|$)'
     value_group: 1
     confidence: 0.90
     enabled: true
@@ -105,12 +105,23 @@ patterns:
     confidence: 0.95
     enabled: true
 
-  # Base64 of {"a":"<account>","t":"<tunnel>","s":"<secret>"}, the last two in
-  # either order. The account has 32 characters, so the next name has its place.
+  # Base64 of {"a":"<account>","t":"<tunnel>","s":"<secret>"}, which may end with an
+  # endpoint, "e". All three names are looked for. The account has 32 characters
+  # and the tunnel 36, so what follows them has its place. In the second rule the
+  # secret comes first. Its length isn't fixed, so the name after it can be encoded
+  # in three ways.
   - id: "opt_cloudflare_tunnel_token"
     name: "Cloudflare tunnel token"
     entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
-    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ[0z]Ijoi[A-Za-z0-9+/_-]{60,400}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwicyI6I[A-Za-z0-9+/]{40,800}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  - id: "opt_cloudflare_tunnel_token_secret_first"
+    name: "Cloudflare tunnel token, with the secret before the tunnel"
+    entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJzIjoi[A-Za-z0-9+/]{40,200}(?:IiwidCI6I|IsInQiOi|iLCJ0Ijoi)[A-Za-z0-9+/]{47,500}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -178,8 +189,10 @@ patterns:
     confidence: 0.98
     enabled: true
 
-  # The signature alone opens what the link names. Only it is replaced, so the
-  # link still says where it led.
+  # The signature alone opens what the link names. These two rules take only it, so
+  # the link still says where it led (the compiled types for links and host names
+  # may take the rest, where they are on). Any link with such a `sig` counts, also
+  # one of another service whose signature is 32 bytes in base64.
   - id: "opt_azure_signed_link"
     name: "Signature of a signed Azure link"
     entity_type: "AZURE_SAS_SIGNATURE"

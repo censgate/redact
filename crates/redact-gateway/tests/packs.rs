@@ -399,11 +399,16 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
         let rest: String = order
             .iter()
             .map(|name| {
-                let value = if *name == "t" {
-                    guid.clone()
-                } else {
-                    STANDARD.encode(letters(32))
+                // Secrets of other lengths, so that each way to encode what
+                // follows is met. The endpoint is as long as a host name can be.
+                let value = match *name {
+                    "t" => guid.clone(),
+                    "e" => "example-host.".repeat(20)[..248].to_string(),
+                    "s" => STANDARD.encode(letters(32)),
+                    "S" => STANDARD.encode(letters(33)),
+                    _ => STANDARD.encode(letters(36)),
                 };
+                let name = &name[..1].to_ascii_lowercase();
                 format!(",\"{name}\":\"{value}\"")
             })
             .collect();
@@ -428,6 +433,11 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
             format!("s.{}", letters(24)),
             format!("The token is s.{}.", letters(24)),
         ),
+        (
+            "HASHICORP_VAULT_TOKEN",
+            format!("s.{}", letters(24)),
+            format!("The token is \"s.{}.\"", letters(24)),
+        ),
         whole("HASHICORP_VAULT_TOKEN", format!("r.{}", letters(24))),
         whole("HASHICORP_VAULT_TOKEN", format!("s.{}.aB3dE", letters(24))),
         whole("HASHICORP_VAULT_TOKEN", format!("b.AAAAAQ{}", letters(140))),
@@ -444,6 +454,10 @@ fn infrastructure_samples() -> Vec<(&'static str, String, String)> {
             format!("cloudflared tunnel run --token {}\n", tunnel(&["t", "s"])),
         ),
         whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["s", "t"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["s", "t", "e"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["t", "s", "e"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["S", "t"])),
+        whole("CLOUDFLARE_TUNNEL_TOKEN", tunnel(&["ss", "t"])),
         whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}", letters(32))),
         whole("WEBHOOK_SIGNING_SECRET", format!("whsec_{}/+=", letters(41))),
         whole("AZURE_ACCESS_KEY", format!("{}+ASt{}A==", letters(76), letters(5))),
@@ -593,6 +607,11 @@ fn what_only_looks_like_an_infrastructure_credential_stays() {
         "b.handleAuthenticationFl2w".to_string(),
         // Base64 of another JSON text that starts with "a".
         format!("eyJhIjoi{}==", "aB3d".repeat(42)),
+        STANDARD.encode(format!(
+            "{{\"a\":\"{}\",\"s\":\"{}\"}}",
+            &digest[..32],
+            "only ordinary words ".repeat(8)
+        )),
         format!("https://example.test/file?sig={digest}"),
         format!("https://example.test/file?sig={digest}&a=1"),
         // Public keys, digests and hashes.
