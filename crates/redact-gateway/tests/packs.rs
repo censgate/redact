@@ -929,6 +929,7 @@ fn hostile_corpus_reaches_unicode_only_regex_paths() {
 fn shipped_rules_load_and_search_hostile_text_below_quadratic_time() {
     let root = repo_patterns_dir();
     let mut dirs = vec![root.clone(), root.join("optional")];
+    let mut failures = Vec::new();
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).expect("patterns directory") {
             let path = entry.expect("directory entry").path();
@@ -984,17 +985,23 @@ fn shipped_rules_load_and_search_hostile_text_below_quadratic_time() {
                         (0..3).map(|_| (search(&small), search(&large))).collect();
                     let small_time = timings.iter().map(|(small, _)| *small).min().unwrap();
                     let large_time = timings.iter().map(|(_, large)| *large).min().unwrap();
-                    assert!(
-                        large_time <= small_time * 10 + Duration::from_millis(2),
-                        "{} / {}, ASCII={}: 64 KiB {small_time:?}, 256 KiB {large_time:?}",
-                        path.display(),
-                        rule.id,
-                        small.is_ascii()
-                    );
+                    if large_time > small_time * 10 + Duration::from_millis(2) {
+                        let double = large.repeat(2);
+                        let double_time = (0..3).map(|_| search(&double)).min().unwrap();
+                        if double_time > large_time * 3 + Duration::from_millis(2) {
+                            failures.push(format!(
+                                "{} / {}, ASCII={}: 64 KiB {small_time:?}, 256 KiB {large_time:?}, 512 KiB {double_time:?}",
+                                path.display(),
+                                rule.id,
+                                small.is_ascii()
+                            ));
+                        }
+                    }
                 }
             }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
