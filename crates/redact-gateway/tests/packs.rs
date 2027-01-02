@@ -382,6 +382,10 @@ fn every_shipped_pack_loads_in_full() {
 }
 
 #[test]
+#[cfg_attr(
+    tarpaulin,
+    ignore = "the coverage tool interrupts the searches that are timed"
+)]
 fn shipped_rules_load_and_search_hostile_text_below_quadratic_time() {
     let root = repo_patterns_dir();
     let mut dirs = vec![root.clone(), root.join("optional")];
