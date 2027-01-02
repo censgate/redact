@@ -640,6 +640,20 @@ fn legacy_vault_batch_tokens_can_carry_long_metadata() {
 }
 
 #[test]
+fn azure_functions_padding_can_be_partially_escaped() {
+    let pack = infrastructure_pack();
+    let body = format!("{}AzFu{}A", "aB3d".repeat(11), "eF6gH");
+    for padding in ["==", "=%3D", "%3d=", "%3D%3d"] {
+        let secret = format!("{body}{padding}");
+        let input = format!("https://example.test/api/demo?code={secret}&x=1");
+        assert_infrastructure_span(&pack, "AZURE_ACCESS_KEY", &input, &secret);
+    }
+    let alphabet_encoded = body.replace("AzFu", "%41zFu");
+    let input = format!("https://example.test/api/demo?code={alphabet_encoded}==");
+    assert!(pack.analyze(&input, "en").expect("analyze").is_empty());
+}
+
+#[test]
 fn infrastructure_credentials_are_found_whole() {
     let pack = infrastructure_pack();
     for (kind, secret, text) in infrastructure_samples() {

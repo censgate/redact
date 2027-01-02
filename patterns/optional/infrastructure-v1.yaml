@@ -180,10 +180,11 @@ patterns:
     confidence: 0.98
     enabled: true
 
+  # URL encoders escape the padding, not signature letters (e.g. no %41).
   - id: "opt_azure_function_key"
     name: "Azure Functions key"
     entity_type: "AZURE_ACCESS_KEY"
-    regex: '(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{44}AzFu[A-Za-z0-9_-]{5}[AQgw](?:==|%3[Dd]%3[Dd]))(?:[^A-Za-z0-9_=-]|$)'
+    regex: '(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{44}AzFu[A-Za-z0-9_-]{5}[AQgw](?:=|%3[Dd]){2})(?:[^A-Za-z0-9_=-]|$)'
     value_group: 1
     confidence: 0.98
     enabled: true
