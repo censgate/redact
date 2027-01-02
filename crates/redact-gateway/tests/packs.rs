@@ -590,27 +590,30 @@ fn infrastructure_credentials_stop_at_trailing_delimiters() {
         let assert_suffix = |suffix: &str, included: usize| {
             let input = format!("{}{suffix}", &text[..end]);
             let hits = pack.analyze(&input, "en").expect("analyze");
-            if kind == "AZURE_SAS_SIGNATURE" && suffix.starts_with('%') {
-                assert!(
-                    hits.is_empty(),
-                    "partial encoded signature in {input:?}: {hits:?}"
-                );
-            } else {
-                assert!(
-                    hits.iter().any(|hit| hit.entity_type.as_str() == kind
-                        && hit.start == start
-                        && hit.end == end + included)
-                        && hits
-                            .iter()
-                            .all(|hit| hit.start >= start && hit.end <= end + included),
-                    "{kind} in {input:?}: {hits:?}"
-                );
-            }
+            assert!(
+                hits.iter().any(|hit| hit.entity_type.as_str() == kind
+                    && hit.start == start
+                    && hit.end == end + included)
+                    && hits
+                        .iter()
+                        .all(|hit| hit.start >= start && hit.end <= end + included),
+                "{kind} in {input:?}: {hits:?}"
+            );
         };
         for suffix in suffixes {
             assert_suffix(suffix, 0);
             if kind == "HASHICORP_VAULT_TOKEN" && suffix != "." {
                 assert_suffix(&format!(".{suffix}"), 0);
+            }
+        }
+        if kind == "AZURE_SAS_SIGNATURE" {
+            for more in ["%2BA", "%2fA", "%3DA"] {
+                let input = format!("{}{more}", &text[..end]);
+                let hits = pack.analyze(&input, "en").expect("analyze");
+                assert!(
+                    hits.iter().all(|hit| hit.end != end),
+                    "partial signature in {input:?}: {hits:?}"
+                );
             }
         }
         if kind == "TEAMS_WEBHOOK" {

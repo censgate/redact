@@ -201,10 +201,11 @@ patterns:
   # the link still says where it led (the compiled types for links and host names
   # may take the rest, where they are on). Any link with such a `sig` counts, also
   # one of another service whose signature is 32 bytes in base64.
+  # Of what is encoded, only `+`, `/` and `=` can go on with a signature.
   - id: "opt_azure_signed_link"
     name: "Signature of a signed Azure link"
     entity_type: "AZURE_SAS_SIGNATURE"
-    regex: '(?i)[?&;]sig=([A-Za-z0-9/+%_-]{43,129}(?:=|%3D))(?:[^A-Za-z0-9/+%=_-]|$)'
+    regex: '(?i)[?&;]sig=([A-Za-z0-9/+%_-]{43,129}(?:=|%3D))(?:[^A-Za-z0-9/+%=_-]|%(?:[014-9A-F]|2[0-9AC-E]|3[0-9A-CEF]|$)|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
@@ -214,7 +215,7 @@ patterns:
   - id: "opt_azure_signed_link_unpadded"
     name: "Signature of a signed Azure link, without padding"
     entity_type: "AZURE_SAS_SIGNATURE"
-    regex: '(?i)[?&;]sig=((?:[A-Za-z0-9/+_-]|%2[BF]){43})(?:[^A-Za-z0-9/+%=_-]|$)'
+    regex: '(?i)[?&;]sig=((?:[A-Za-z0-9/+_-]|%2[BF]){43})(?:[^A-Za-z0-9/+%=_-]|%(?:[014-9A-F]|2[0-9AC-E]|3[0-9A-CEF]|$)|$)'
     value_group: 1
     confidence: 0.95
     enabled: true
