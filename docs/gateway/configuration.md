@@ -335,7 +335,10 @@ the next value because it takes the `%` that the next match needs. Bound
 repetitions (for example `{1,500}` instead of `+`), including optional tails:
 `(X[^\n]*Z|X)` can repeatedly search the rest of a long line for `Z`.
 
-### Opt-in long-tail pack
+### Opt-in packs
+
+`patterns/optional/infrastructure-v1.yaml` holds credentials of messaging, secret
+stores, clouds and webhooks. Load it the same way as the one below.
 
 `patterns/optional/providers-v1.yaml` holds prefixed provider tokens
 that are not compiled into `redact-core` (gitleaks MIT, pinned commit).

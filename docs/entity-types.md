@@ -38,8 +38,10 @@ Secrets and credentials use anchored prefixes (for example `AKIA…`, `ghp_…`,
 `password=…` values are handled by entropy-gated `GENERIC_SECRET`. See
 [secrets detection](secrets-detection.md).
 
-The opt-in long-tail pack at `patterns/optional/providers-v1.yaml` is **not**
-compiled in, **not** on the gateway default path, and is **not** gitleaks parity.
+The opt-in packs `patterns/optional/providers-v1.yaml` (long tail) and
+`patterns/optional/infrastructure-v1.yaml` (messaging, secret stores, clouds,
+webhooks) are **not** compiled in, **not** on the gateway default path, and are
+**not** gitleaks parity.
 Further provider coverage belongs in a pack PR, not in `redact-core`.
 
 ## NER-based (optional ONNX)

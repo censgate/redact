@@ -16,15 +16,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Write the option after the command, once for each pack. A pack type with the name
   of a compiled one adds to it. `redact_core::packs::load_packs_in_full` is the
   strict loader.
+- Optional pack `patterns/optional/infrastructure-v1.yaml`: NATS seeds, Vault and
+  OpenBao tokens without the `hv` prefix, Cloudflare API, Access and tunnel tokens,
+  webhook signing secrets, Azure keys and signed links, Teams and Discord webhooks.
 
 ### Changed
 
 - The pack loader moved from `redact-gateway` to `redact-core`, behind the feature
   `packs`, which is off by default. `redact_gateway::packs` still works.
 - `redact-cli` no longer depends on `redact-ner`, which it never used.
+- The compiled `DATABASE_CONNECTION_STRING` rule skips a database link whose password
+  uses substitution syntax, such as `${DB_PASSWORD}`, unless a default inside the
+  variable or the query may hold a secret. Literal values like `PASSWORD` are still
+  reported. A loaded pack's own rule can still report those links.
 
 ### Fixed
 
+- The optional infrastructure pack finds webhooks and Azure Functions keys before
+  encoded URL delimiters, and legacy Vault tokens before sentence punctuation.
+- The optional infrastructure pack also finds escaped webhook links, signing secrets and signatures
+  in JSON and nested URLs, slash-escaped Base64 credentials in JSON, and legacy
+  Vault and OpenBao batch tokens with bodies up to 2,048 characters.
 - Of two values side by side, a pack rule with `value_group` found only the first
   when it takes the delimiter after its value. This needs a rule with a longest length.
 

@@ -1,0 +1,250 @@
+# Optional credentials of infrastructure and cloud services.
+#
+# Like providers-v1.yaml: not on the default pack path, skipped when a tree is
+# walked, and not compiled into WASM. Load it by name.
+#
+# Shapes come from the providers' own documentation, and for Azure from
+# microsoft/security-utilities (MIT), GeneratedRegexPatterns. The Teams webhook
+# is adapted from gitleaks (MIT).
+#
+# A rule that consumes a trailing delimiter sets `value_group: 1`.
+version: "1.0"
+name: "infrastructure-v1"
+framework: "optional-providers"
+jurisdiction: "Global"
+description: "Opt-in credentials of messaging, secret stores, clouds and webhooks"
+last_updated: "2027-01-01"
+
+patterns:
+  # An nkeys seed: S, the kind of key, then base32 with a checksum. 58 in all.
+  # It is also what a .creds file holds beside its JWT.
+  - id: "opt_nats_seed"
+    name: "NATS nkeys seed"
+    entity_type: "NATS_SEED"
+    regex: '\bS[ACNOUX][A-Z2-7]{56}\b'
+    confidence: 0.95
+    enabled: true
+
+  # Service and recovery tokens from before the hvs. prefix, which OpenBao still
+  # issues, with the namespace that may follow. `s.` is also how code calls a
+  # method, and a method name of 24 letters looks the same. So a bare one needs a
+  # digit, which is spelled out below for each place it can have. One without a
+  # digit needs a word before it that says what it is. About one token in 75 has
+  # no digit.
+  - id: "opt_vault_legacy_token"
+    name: "Vault or OpenBao token without the hv prefix"
+    entity_type: "HASHICORP_VAULT_TOKEN"
+    regex: |
+      (?x)
+      (?:^|[^A-Za-z0-9_.])
+      (
+        [sr]\.
+        (?:
+            [0-9][A-Za-z0-9]{23}
+          | [A-Za-z]{1}[0-9][A-Za-z0-9]{22}
+          | [A-Za-z]{2}[0-9][A-Za-z0-9]{21}
+          | [A-Za-z]{3}[0-9][A-Za-z0-9]{20}
+          | [A-Za-z]{4}[0-9][A-Za-z0-9]{19}
+          | [A-Za-z]{5}[0-9][A-Za-z0-9]{18}
+          | [A-Za-z]{6}[0-9][A-Za-z0-9]{17}
+          | [A-Za-z]{7}[0-9][A-Za-z0-9]{16}
+          | [A-Za-z]{8}[0-9][A-Za-z0-9]{15}
+          | [A-Za-z]{9}[0-9][A-Za-z0-9]{14}
+          | [A-Za-z]{10}[0-9][A-Za-z0-9]{13}
+          | [A-Za-z]{11}[0-9][A-Za-z0-9]{12}
+          | [A-Za-z]{12}[0-9][A-Za-z0-9]{11}
+          | [A-Za-z]{13}[0-9][A-Za-z0-9]{10}
+          | [A-Za-z]{14}[0-9][A-Za-z0-9]{9}
+          | [A-Za-z]{15}[0-9][A-Za-z0-9]{8}
+          | [A-Za-z]{16}[0-9][A-Za-z0-9]{7}
+          | [A-Za-z]{17}[0-9][A-Za-z0-9]{6}
+          | [A-Za-z]{18}[0-9][A-Za-z0-9]{5}
+          | [A-Za-z]{19}[0-9][A-Za-z0-9]{4}
+          | [A-Za-z]{20}[0-9][A-Za-z0-9]{3}
+          | [A-Za-z]{21}[0-9][A-Za-z0-9]{2}
+          | [A-Za-z]{22}[0-9][A-Za-z0-9]{1}
+          | [A-Za-z]{23}[0-9]
+        )
+        (?:\.[A-Za-z0-9]{5})?
+      )
+      (?:[^A-Za-z0-9_(.]|\.(?:[%,;&)"'`\]}>*\\<]|\s|$)|$)
+    value_group: 1
+    confidence: 0.90
+    enabled: true
+
+  - id: "opt_vault_legacy_token_named"
+    name: "Vault or OpenBao token without the hv prefix, after its name"
+    entity_type: "HASHICORP_VAULT_TOKEN"
+    regex: '(?i)(?:vault|bao|token)[A-Za-z0-9_-]{0,20}["'']?\s{0,3}[:=]\s{0,3}["'']?([sr]\.[A-Za-z0-9]{24}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_(.]|\.(?:[%,;&)"''`\]}>*\\<]|\s|$)|$)'
+    value_group: 1
+    confidence: 0.90
+    enabled: true
+
+  # A batch token holds its own content, so it is much longer.
+  - id: "opt_vault_legacy_batch_token"
+    name: "Vault or OpenBao batch token without the hv prefix"
+    entity_type: "HASHICORP_VAULT_TOKEN"
+    regex: '(?:^|[^A-Za-z0-9_.-])(b\.[A-Za-z0-9_-]{90,2048}={0,2}(?:\.[A-Za-z0-9]{5})?)(?:[^A-Za-z0-9_=(.-]|\.(?:[%,;&)"''`\]}>*\\<]|\s|$)|$)'
+    value_group: 1
+    confidence: 0.90
+    enabled: true
+
+  # 40 characters and a checksum after the prefix.
+  - id: "opt_cloudflare_token"
+    name: "Cloudflare API key, API token or Access service token"
+    entity_type: "CLOUDFLARE_API_TOKEN"
+    regex: '\b(cf(?:k|ut|at|ast)_[A-Za-z0-9_-]{44,60})(?:[^A-Za-z0-9_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  - id: "opt_cloudflare_oauth_token"
+    name: "Cloudflare OAuth access token"
+    entity_type: "CLOUDFLARE_API_TOKEN"
+    regex: '\bcfoat_[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*'
+    confidence: 0.95
+    enabled: true
+
+  # Base64 of {"a":"<account>","t":"<tunnel>","s":"<secret>"}, which may end with an
+  # endpoint, "e". All three names are looked for. The account has 32 characters
+  # and the tunnel 36, so what follows them has its place. In the second rule the
+  # secret comes first, and in the third the endpoint comes before the secret. The
+  # length of both can vary, so the name after them can be encoded in three ways.
+  - id: "opt_cloudflare_tunnel_token"
+    name: "Cloudflare tunnel token"
+    entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwicyI6I(?:[A-Za-z0-9+]|\\?/){40,800}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  - id: "opt_cloudflare_tunnel_token_secret_first"
+    name: "Cloudflare tunnel token, with the secret before the tunnel"
+    entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJzIjoi[A-Za-z0-9+/]{40,200}(?:IiwidCI6I|IsInQiOi|iLCJ0Ijoi)(?:[A-Za-z0-9+]|\\?/){47,500}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  - id: "opt_cloudflare_tunnel_token_endpoint_first"
+    name: "Cloudflare tunnel token, with the endpoint before the secret"
+    entity_type: "CLOUDFLARE_TUNNEL_TOKEN"
+    regex: '\b(eyJhIjoi[A-Za-z0-9+/]{44}LCJ0Ijoi[A-Za-z0-9+/]{48}IiwiZSI6I(?:[A-Za-z0-9+]|\\?/){1,360}(?:IiwicyI6I|IsInMiOi|iLCJzIjoi)(?:[A-Za-z0-9+]|\\?/){40,200}={0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  # Stripe and Standard Webhooks.
+  - id: "opt_webhook_signing_secret"
+    name: "Webhook signing secret"
+    entity_type: "WEBHOOK_SIGNING_SECRET"
+    regex: '\b(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,200}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  # Behind an encoded character, such as `%3D` or `\n`, no word starts. A rule of its own
+  # keeps the one above fast.
+  - id: "opt_webhook_signing_secret_encoded"
+    name: "Webhook signing secret behind an encoded character or an escape"
+    entity_type: "WEBHOOK_SIGNING_SECRET"
+    regex: '(?:%(?:25)?[0-9A-Fa-f]{2}|\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))(whsec_(?:[A-Za-z0-9+_-]|\\?/|%(?:25)?2[BbFf]){24,200}(?:=|%(?:25)?3[Dd]){0,2})(?:[^A-Za-z0-9+/=_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  # 64 random bytes with a mark at a fixed place: storage, Cosmos DB, Batch,
+  # machine learning and API management.
+  - id: "opt_azure_key_64"
+    name: "Azure key of 64 bytes"
+    entity_type: "AZURE_ACCESS_KEY"
+    regex: '(?:^|[^A-Za-z0-9+/_\\-])((?:[A-Za-z0-9+]|\\?/){76}(?:\+ASt|ACDb|\+ABa|\+AMC|APIM)(?:[A-Za-z0-9+]|\\?/){5}[AQgw]==)(?:[^A-Za-z0-9+/_=-]|$)'
+    value_group: 1
+    confidence: 0.98
+    enabled: true
+
+  # Storage and Cosmos DB keys from before the mark, in their connection string.
+  - id: "opt_azure_account_key"
+    name: "Azure account key in a connection string"
+    entity_type: "AZURE_ACCESS_KEY"
+    regex: '(?i)\bAccountKey["'']?\s{0,3}[:=]\s{0,3}["'']?((?:[A-Za-z0-9+]|\\?/){86}==)(?:[^A-Za-z0-9+/_=-]|$)'
+    value_group: 1
+    confidence: 0.98
+    enabled: true
+
+  # 32 random bytes with a mark: Service Bus, Event Hubs, Relay, IoT Hub,
+  # Cache for Redis, Event Grid.
+  - id: "opt_azure_key_32"
+    name: "Azure key of 32 bytes"
+    entity_type: "AZURE_ACCESS_KEY"
+    regex: '(?:^|[^A-Za-z0-9+/_\\-])((?:[A-Za-z0-9+]|\\?/){33}(?:\+ASb|\+AEh|\+ARm|AIoT|AzCa|AZEG)[A-P](?:[A-Za-z0-9+]|\\?/){5}=)(?:[^A-Za-z0-9+/_=-]|$)'
+    value_group: 1
+    confidence: 0.98
+    enabled: true
+
+  - id: "opt_azure_registry_search_key"
+    name: "Azure container registry password or search key"
+    entity_type: "AZURE_ACCESS_KEY"
+    regex: '(?:^|[^A-Za-z0-9+/_\\-])((?:[A-Za-z0-9+]|\\?/){42}(?:\+ACR|AzSe)[A-D](?:[A-Za-z0-9+]|\\?/){5})(?:[^A-Za-z0-9+/=_\\-]|\\(?:[\x00-.0-\x7F]|$)|$)'
+    value_group: 1
+    confidence: 0.98
+    enabled: true
+
+  # URL encoders escape the padding, not signature letters (e.g. no %41).
+  - id: "opt_azure_function_key"
+    name: "Azure Functions key"
+    entity_type: "AZURE_ACCESS_KEY"
+    regex: '(?:^|[^A-Za-z0-9_-]|%3[Dd])([A-Za-z0-9_-]{44}AzFu[A-Za-z0-9_-]{5}[AQgw](?:=|%(?:25)?3[Dd]){2})(?:[^A-Za-z0-9_=-]|$)'
+    value_group: 1
+    confidence: 0.98
+    enabled: true
+
+  # The newer annotated key: Azure OpenAI and AI services, DevOps, Maps and more.
+  - id: "opt_azure_annotated_key"
+    name: "Azure annotated key"
+    entity_type: "AZURE_ACCESS_KEY"
+    regex: '(?:^|[^A-Za-z0-9])([A-Za-z0-9]{52}JQQJ9[9DH][A-Za-z0-9][A-L][A-Za-z0-9]{16}[A-Za-z][A-Za-z0-9]{7}(?:[A-Za-z0-9]{2}==)?)(?:[^A-Za-z0-9=]|$)'
+    value_group: 1
+    confidence: 0.98
+    enabled: true
+
+  # The signature alone opens what the link names. These two rules take only it, so
+  # the link still says where it led (the compiled types for links and host names
+  # may take the rest, where they are on). Any link with such a `sig` counts, also
+  # one of another service whose signature is 32 bytes in base64.
+  # Of what is encoded, only `+`, `/` and `=` can go on with a signature.
+  # JSON may write `&` as `\u0026`. A `\` goes on with a secret only as `\/`.
+  - id: "opt_azure_signed_link"
+    name: "Signature of a signed Azure link"
+    entity_type: "AZURE_SAS_SIGNATURE"
+    regex: '(?i)(?:(?:[?&;]|\\u0026)sig=|%(?:3F|26|3B)sig%3D)((?:[A-Za-z0-9/+_-]|\\/|%(?:25)?2[BF]){43}(?:=|%(?:25)?3D))(?:[^A-Za-z0-9/+%=_\\-]|\\(?:[\x00-.0-\x7F]|$)|%(?:[014-9A-F]|2[0-46-9AC-E]|3[0-9A-CEF]|$)|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  # Without its padding, as in links of Logic Apps and Power Automate. Exactly the
+  # 43 characters of 32 bytes, so that a digest in a `sig` of another service stays.
+  - id: "opt_azure_signed_link_unpadded"
+    name: "Signature of a signed Azure link, without padding"
+    entity_type: "AZURE_SAS_SIGNATURE"
+    regex: '(?i)(?:(?:[?&;]|\\u0026)sig=|%(?:3F|26|3B)sig%3D)((?:[A-Za-z0-9/+_-]|\\/|%(?:25)?2[BF]){43})(?:[^A-Za-z0-9/+%=_\\-]|\\(?:[\x00-.0-\x7F]|$)|%(?:[014-9A-F]|2[0-46-9AC-E]|3[0-9A-CEF]|$)|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  # The older connector. The signature rules above cover links of Workflows.
+  - id: "opt_teams_webhook"
+    name: "Microsoft Teams connector webhook"
+    entity_type: "TEAMS_WEBHOOK"
+    regex: '(?i)(https(?::|%3A)(?:\\?/|%2F){2}[a-z0-9-]{1,63}\.webhook\.office\.com(?:\\?/|%2F)webhookb2(?:\\?/|%2F)[a-f0-9-]{36}(?:@|%40)[a-f0-9-]{36}(?:\\?/|%2F)IncomingWebhook(?:\\?/|%2F)[a-z0-9]{32}(?:\\?/|%2F)[a-f0-9-]{36}(?:(?:\\?/|%2F)[A-Za-z0-9_-]{0,256})?)(?:[^A-Za-z0-9_-]|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true
+
+  - id: "opt_discord_webhook"
+    name: "Discord webhook"
+    entity_type: "DISCORD_WEBHOOK"
+    regex: '(?i)(https(?::|%3A)(?:\\?/|%2F){2}(?:[a-z]{1,63}\.)?discord(?:app)?\.com(?:\\?/|%2F)api(?:\\?/|%2F)(?:v[0-9]{1,10}(?:\\?/|%2F))?webhooks(?:\\?/|%2F)[0-9]{17,20}(?:\\?/|%2F)(?:[A-Za-z0-9_-]|%2D|%5F){60,200})(?:[^A-Za-z0-9_%-]|%(?:[01346-9A-F]|2[0-9A-CEF]|5[0-9A-E]|$)|$)'
+    value_group: 1
+    confidence: 0.95
+    enabled: true

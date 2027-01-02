@@ -26,8 +26,97 @@ pub fn validate_entity(entity_type: &EntityType, value: &str) -> f32 {
         EntityType::Isbn => validate_isbn(value),
         EntityType::IpAddress => validate_ip_address(value),
         EntityType::HttpBasicAuth => validate_http_basic_auth(value),
+        EntityType::DatabaseConnectionString => validate_database_url(value),
         _ => 1.0, // No validation available
     }
+}
+
+/// Reject a database link whose password uses substitution syntax, as in
+/// `postgres://app:${DB_PASSWORD}@db/app`.
+///
+/// Returns 1.0 whenever the link may hold a password: also a default inside
+/// the variable, one in the query, or a literal like `postgres` or `PASSWORD`.
+pub fn validate_database_url(value: &str) -> f32 {
+    let Some((_, rest)) = value.split_once("://") else {
+        return 1.0;
+    };
+    let (credentials, place) = match rest.split_once('@') {
+        // A second `@` may belong to the password.
+        Some((_, place)) if place.contains('@') => return 1.0,
+        Some(parts) => parts,
+        None => return 1.0,
+    };
+    let Some((_, password)) = credentials.split_once(':') else {
+        return 1.0;
+    };
+    let names_a_secret = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        ["pass", "pw", "secret", "token", "key"]
+            .iter()
+            .any(|name| text.contains(name))
+    };
+    let more = place
+        .splitn(2, '?')
+        .flat_map(|part| part.split(['&', ';']))
+        .filter_map(|part| part.split_once('='))
+        .any(|(name, value)| {
+            name.contains('%')
+                || names_a_secret(name)
+                || (name.eq_ignore_ascii_case("options")
+                    || name.eq_ignore_ascii_case("authMechanismProperties"))
+                    && value
+                        .to_ascii_lowercase()
+                        .replace("%20", " ")
+                        .replace("%2c", ",")
+                        .replace("%3d", "=")
+                        .replace("%3a", ":")
+                        .split([',', '+', ' '])
+                        .filter_map(|option| option.split_once(['=', ':']))
+                        .any(|(name, _)| name.contains('%') || names_a_secret(name))
+        });
+    if is_placeholder(password) && !more {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+/// Whether the whole of `password` names a secret instead of being one.
+fn is_placeholder(password: &str) -> bool {
+    let named = |open: &str, close: &str| {
+        password
+            .strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+            .is_some_and(is_name)
+    };
+    // `$ECRET1` and `$DEMO_PASS1` are likely passwords, `$DB_PASSWORD` is not.
+    let shell = password.strip_prefix('$').is_some_and(|name| {
+        is_name(name)
+            && !name.chars().any(|c| c.is_ascii_lowercase())
+            && name.split('_').any(|word| {
+                matches!(
+                    word,
+                    "PASSWORD" | "PASSWD" | "PASS" | "PWD" | "PW" | "SECRET" | "TOKEN" | "KEY"
+                )
+            })
+    });
+    // In a shell, what follows a `-` in `${DB_PASSWORD-…}` is a default.
+    shell
+        || (named("${", "}") && !password.contains('-'))
+        || named("{{", "}}")
+        || named("{", "}")
+        || named("<", ">")
+        || named("%", "%")
+        || named("%(", ")s")
+        || matches!(password, "%s" | "%v" | "{}")
+}
+
+/// A variable's name, such as `DB_PASSWORD`, `env.DB_PASSWORD` or `your-password`.
+fn is_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// Decode-validate an HTTP Basic credential token (the value after `Basic `).
@@ -479,6 +568,83 @@ pub fn validate_ip_address(value: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_passwords_without_substitution_syntax_are_secrets() {
+        for password in ["PINE_PASS_QUARTZ", "PASSWORD", "MY_PASSWORD", "•••", "…"] {
+            let link = format!("postgres://app:{password}@db/app");
+            assert!(validate_database_url(&link) > 0.9, "{link}");
+        }
+    }
+
+    #[test]
+    fn ordinary_database_parameter_values_are_not_secret_names() {
+        let link = "postgres://app:$DB_PASSWORD@db/app";
+        for param in [
+            "application_name=compass",
+            "application_name=comp%61ss",
+            "application_name=compass?password=unchanged",
+            "options=application_name%3Dcompass",
+        ] {
+            assert_eq!(validate_database_url(&format!("{link}?{param}")), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_database_link_without_a_password_is_no_secret() {
+        for password in [
+            "${DB_PASSWORD}",
+            "$DB_PASSWORD",
+            "${env.DB_PASSWORD}",
+            "{{db-password}}",
+            "{password}",
+            "<password>",
+            "<your-password>",
+            "%DB_PASSWORD%",
+            "%(password)s",
+            "%s",
+            "{}",
+        ] {
+            let link = format!("postgres://app:{password}@db.internal:5432/app");
+            assert!(validate_database_url(&link) < 0.1, "{link}");
+            let link = format!("{link}?sslmode=disable");
+            assert!(validate_database_url(&link) < 0.1, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_database_link_that_may_hold_a_password_is_one() {
+        for link in [
+            "postgres://app:hunter2@localhost/app",
+            "postgres://postgres:postgres@localhost/app",
+            "postgres://app:password@db/app",
+            "postgres://app:changeme@db/app",
+            // A mask in a log, or a password of these characters.
+            "postgres://app:***@db/app",
+            "postgres://app:xxxx@db/app",
+            "postgres://app:...@db/app",
+            "postgres://app:${DB_PASSWORD:-hunter2}@db/app",
+            "postgres://app:${DB_PASSWORD-hunter2}@db/app",
+            "postgres://app:${DB_PASSWORD}hunter2@db/app",
+            "mongodb://app:${DB_PASSWORD}@db/app?authMechanismProperties=AWS_SESSION_%54OKEN%3Ahunter2",
+            "postgres://app:$ecret1@db/app",
+            "postgres://app:{a!b}@db/app",
+            "postgres://app:xxxy@db/app",
+            "postgres://app:COMPASS7@db/app",
+            "postgres://app:$DB_PASSWORD@hunter2@db/app",
+            "postgres://app:$DB_PASSWORD@db/app?sslpassword=hunter2",
+            "redis://${DB_USER}:hunter2@db",
+            "postgres://app:COMPASS@db/app",
+            "postgres://app:$ECRET1@db/app",
+            "postgres://app:$DEMO_PASS1@db/app",
+            "postgres://app:$DB_PASSWORD@db/app?%70assword=hunter2",
+            "postgres://app:$DB_PASSWORD@db/app?options=password%3Dhunter2",
+            "postgres://app:$DB_PASSWORD@db/app;password=hunter2",
+            "postgres://app:$DB_PASSWORD@db/app&pwd=hunter2",
+        ] {
+            assert!(validate_database_url(link) > 0.9, "{link}");
+        }
+    }
 
     #[test]
     fn test_luhn_valid_cards() {
