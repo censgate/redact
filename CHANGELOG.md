@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `packs`, which is off by default. `redact_gateway::packs` still works.
 - `redact-cli` no longer depends on `redact-ner`, which it never used.
 
+### Fixed
+
+- Of two values side by side, a pack rule with `value_group` found only the first
+  when it takes the delimiter after its value. This needs a rule with a longest length.
+
 ## [0.14.1] - 2026-12-31
 
 ### Fixed

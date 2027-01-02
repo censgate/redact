@@ -321,6 +321,12 @@ expose capture group 1 (the value) and go through
 the keyword / denylist / exclusion checks. Other rules keep the full
 match unless they set `value_group`.
 
+With `value_group`, a rule may take the delimiter after its value. If at most 4 bytes
+of the match follow the value, the next search starts right behind it, so a second
+value there is found too. That needs a rule with a longest length: write `{1,500}`
+instead of `+` or `*`. The command line program refuses a rule that could miss the
+second value.
+
 ### Opt-in long-tail pack
 
 `patterns/optional/providers-v1.yaml` holds prefixed provider tokens

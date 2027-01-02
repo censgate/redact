@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::recognizers::word_edges::{RelaxedWordEdges, WordEdgeRegex};
+use crate::recognizers::word_edges::{RelaxedWordEdges, WordEdgeRegex, SHARED_DELIMITER};
 use crate::types::{EntityType, RecognizerResult};
 use crate::{ceil_char_boundary, floor_char_boundary, Recognizer};
 
@@ -356,8 +356,9 @@ const RULE_SETTINGS: &[&str] = &[
 /// Like [`load_packs`], with one recognizer for each file, but nothing is
 /// skipped: a rule that doesn't compile, a rule with a setting that is not known
 /// (a typing mistake would change what it matches), one whose settings or value
-/// group would leave the value in the text, a file without an enabled rule and a
-/// directory without a pack are errors.
+/// group would leave a value in the text, a file without an enabled rule and a
+/// directory without a pack are errors. Each file is read once, so what was checked
+/// is what runs.
 ///
 /// # Errors
 /// Returns the first problem found. It names the file and the rule.
@@ -374,12 +375,18 @@ pub fn load_packs_in_full(paths: &[PathBuf]) -> Result<Vec<PackRecognizer>, Pack
     files.dedup();
     let mut recognizers = Vec::with_capacity(files.len());
     for file in files {
-        check_rules(&file)?;
-        let (recognizer, report) = load_packs(std::slice::from_ref(&file))?;
+        let yaml = read_pack(&file)?;
+        check_rules(&file, &yaml)?;
+        let mut report = PackLoadReport::default();
+        let mut compiled = Vec::new();
+        let name = compile_pack(&file, &yaml, &mut report, &mut compiled)?;
         if let Some(problem) = report.errors.first() {
             return Err(unusable(&file, problem));
         }
-        recognizers.push(recognizer.ok_or_else(|| unusable(&file, "no enabled pattern in it"))?);
+        if compiled.is_empty() {
+            return Err(unusable(&file, "no enabled pattern in it"));
+        }
+        recognizers.push(PackRecognizer::from_compiled(vec![name], compiled));
     }
     Ok(recognizers)
 }
@@ -391,17 +398,20 @@ fn unusable(path: &Path, problem: &str) -> PackError {
     }
 }
 
-fn check_rules(file: &Path) -> Result<(), PackError> {
+fn read_pack(file: &Path) -> Result<String, PackError> {
+    fs::read_to_string(file).map_err(|source| PackError::Io {
+        path: file.to_path_buf(),
+        source,
+    })
+}
+
+fn check_rules(file: &Path, yaml: &str) -> Result<(), PackError> {
     #[derive(Deserialize)]
     struct Rules {
         #[serde(default)]
         patterns: Vec<std::collections::BTreeMap<String, serde_norway::Value>>,
     }
-    let yaml = fs::read_to_string(file).map_err(|source| PackError::Io {
-        path: file.to_path_buf(),
-        source,
-    })?;
-    let pack: Rules = serde_norway::from_str(&yaml).map_err(|e| unusable(file, &e.to_string()))?;
+    let pack: Rules = serde_norway::from_str(yaml).map_err(|e| unusable(file, &e.to_string()))?;
     for (index, rule) in pack.patterns.iter().enumerate() {
         let problem = |what: &str| unusable(file, &format!("rule {}: {what}", index + 1));
         if let Some(setting) = rule
@@ -425,6 +435,13 @@ fn check_rules(file: &Path) -> Result<(), PackError> {
         if let (Some(group), Some(regex)) = (group, regex) {
             if may_be_empty(regex, group) {
                 return Err(problem("the value it takes may be empty"));
+            }
+            if may_hide_the_next(regex, group) {
+                return Err(problem(
+                    "a second value right behind the first could be missed: let at most 4 bytes \
+                     follow the value, don't repeat its group, and give the rule a longest length, \
+                     such as `{1,500}` instead of `+`",
+                ));
             }
         }
     }
@@ -462,6 +479,46 @@ fn may_be_empty(regex: &str, group: u64) -> bool {
         least(&hir, group)
     };
     least.unwrap_or(0) == 0
+}
+
+/// Whether a match can take so much behind its value that the next value is missed.
+/// The search starts again behind a value only if no more than a delimiter follows
+/// it and the match has a longest length, and a repeated group gives its last value.
+fn may_hide_the_next(regex: &str, group: u64) -> bool {
+    use regex_syntax::hir::{Hir, HirKind};
+    /// The most bytes of a match behind the group: `None` if the group isn't in here,
+    /// and `Some(None)` if there is no limit.
+    fn behind(hir: &Hir, group: u64) -> Option<Option<usize>> {
+        match hir.kind() {
+            HirKind::Capture(capture) if u64::from(capture.index) == group => Some(Some(0)),
+            HirKind::Capture(capture) => behind(&capture.sub, group),
+            HirKind::Repetition(repeat) => {
+                behind(&repeat.sub, group).map(|most| most.filter(|_| repeat.max == Some(1)))
+            }
+            HirKind::Concat(parts) => parts.iter().enumerate().find_map(|(at, part)| {
+                let inside = behind(part, group)?;
+                Some(parts[at + 1..].iter().fold(inside, |sum, next| {
+                    sum?.checked_add(next.properties().maximum_len()?)
+                }))
+            }),
+            HirKind::Alternation(parts) => parts
+                .iter()
+                .filter_map(|part| behind(part, group))
+                .reduce(|a, b| Some(a?.max(b?))),
+            _ => None,
+        }
+    }
+    if group == 0 {
+        return false;
+    }
+    let Ok(hir) = regex_syntax::parse(regex) else {
+        return false;
+    };
+    match behind(&hir, group) {
+        Some(Some(0)) | None => false,
+        Some(Some(most)) => most > SHARED_DELIMITER || hir.properties().maximum_len().is_none(),
+        Some(None) => true,
+    }
 }
 
 fn collect_yaml_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), PackError> {
@@ -523,22 +580,28 @@ fn load_pack_file(
     compiled: &mut Vec<CompiledPattern>,
     pack_names: &mut BTreeSet<String>,
 ) -> Result<(), PackError> {
-    let yaml = fs::read_to_string(path).map_err(|source| PackError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let yaml = read_pack(path)?;
+    pack_names.insert(compile_pack(path, &yaml, report, compiled)?);
+    report.packs_loaded += 1;
+    report.sources.push(path.to_path_buf());
+    Ok(())
+}
+
+/// Compile the rules of the pack in `yaml`, and return its name.
+fn compile_pack(
+    path: &Path,
+    yaml: &str,
+    report: &mut PackLoadReport,
+    compiled: &mut Vec<CompiledPattern>,
+) -> Result<String, PackError> {
     let origin = path.display().to_string();
-    let pack = load_pack_str(&yaml, &origin)?;
+    let pack = load_pack_str(yaml, &origin)?;
     let pack_name = pack
         .name
         .clone()
         .unwrap_or_else(|| pack_name_from_origin(&origin));
-
     compile_pack_patterns(&pack_name, &pack, report, compiled);
-    report.packs_loaded += 1;
-    report.sources.push(path.to_path_buf());
-    pack_names.insert(pack_name);
-    Ok(())
+    Ok(pack_name)
 }
 
 fn compile_pack_patterns(
