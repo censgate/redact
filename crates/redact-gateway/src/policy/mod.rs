@@ -299,6 +299,20 @@ impl Profile {
         }
     }
 
+    /// Whether this profile can ever act on a detection of `entity_type`.
+    ///
+    /// True when the entity's rule, or the default action when the entity
+    /// has no rule, is anything other than [`EntityAction::Allow`]. A
+    /// confidence floor decides per detection whether that action applies;
+    /// it never turns an allowed entity type into one the profile acts on,
+    /// and a detection can always score at the top of the range.
+    pub fn can_act_on(&self, entity_type: &EntityType) -> bool {
+        match self.entities.get(entity_type.as_str()) {
+            Some(rule) => rule.action != EntityAction::Allow,
+            None => self.default_action != EntityAction::Allow,
+        }
+    }
+
     pub(crate) fn preserves_redaction(
         &self,
         original: &RecognizerResult,
@@ -502,6 +516,37 @@ impl Default for PolicySet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn can_act_on_follows_the_rule_then_the_default_action() {
+        let mut entities = BTreeMap::new();
+        entities.insert("PERSON".to_string(), EntityRule::new(EntityAction::Mask));
+        entities.insert("LOCATION".to_string(), EntityRule::new(EntityAction::Allow));
+        let profile = Profile {
+            default_action: EntityAction::Allow,
+            entities,
+            ..Profile::default()
+        };
+        assert!(profile.can_act_on(&EntityType::Person));
+        assert!(!profile.can_act_on(&EntityType::Location));
+        assert!(
+            !profile.can_act_on(&EntityType::Organization),
+            "no rule and an allow default cannot act"
+        );
+
+        let mut entities = BTreeMap::new();
+        entities.insert("PERSON".to_string(), EntityRule::new(EntityAction::Allow));
+        let profile = Profile {
+            default_action: EntityAction::Replace,
+            entities,
+            ..Profile::default()
+        };
+        assert!(
+            !profile.can_act_on(&EntityType::Person),
+            "an explicit allow wins over a replace default"
+        );
+        assert!(profile.can_act_on(&EntityType::Location));
+    }
 
     #[test]
     fn bundled_default_policy_is_valid() {

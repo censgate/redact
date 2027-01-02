@@ -150,6 +150,10 @@ impl Recognizer for IdentityRecognizer {
         "IdentityRecognizer"
     }
 
+    fn is_model_backed(&self) -> bool {
+        true
+    }
+
     fn supported_entities(&self) -> &[EntityType] {
         &[
             EntityType::Person,

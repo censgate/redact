@@ -73,6 +73,35 @@ impl RecognizerRegistry {
         can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
         preserve_coverage: bool,
     ) -> Result<Vec<RecognizerResult>> {
+        self.analyze_with_replacement_guard_for(
+            text,
+            language,
+            can_replace,
+            preserve_coverage,
+            &|_: &EntityType| true,
+        )
+    }
+
+    /// Like [`Self::analyze_with_replacement_guard`], but skip a
+    /// model-backed recognizer when `can_act` rejects every entity type it
+    /// supports.
+    ///
+    /// `can_act` is only consulted for model-backed recognizers
+    /// ([`Recognizer::is_model_backed`]): pattern recognizers always run, so
+    /// detections that policy allows are still reported. A model-backed
+    /// recognizer runs as soon as one of its entity types is accepted, so
+    /// when in doubt it runs.
+    ///
+    /// # Errors
+    /// Returns an error if a recognizer cannot analyze the text.
+    pub(crate) fn analyze_with_replacement_guard_for(
+        &self,
+        text: &str,
+        language: &str,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+        preserve_coverage: bool,
+        can_act: &impl Fn(&EntityType) -> bool,
+    ) -> Result<Vec<RecognizerResult>> {
         let mut all_results = Vec::new();
         let mut supplemental = Vec::new();
         let mut extensions = Vec::new();
@@ -81,6 +110,11 @@ impl RecognizerRegistry {
         for recognizer in &self.recognizers {
             // Skip recognizers that don't support the language
             if !recognizer.supports_language(language) {
+                continue;
+            }
+            // Skip a model pass the caller has no use for.
+            if recognizer.is_model_backed() && !recognizer.supported_entities().iter().any(can_act)
+            {
                 continue;
             }
 

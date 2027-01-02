@@ -260,12 +260,13 @@ impl<'a> RedactionContext<'a> {
             let _enter = detect.as_ref().map(|s| s.enter());
             redact_core::with_operation_spans(level.records_operations(), || {
                 analyze_off_async_worker(|| {
-                    self.engine.analyze_with_replacement_guard(
+                    self.engine.analyze_with_replacement_guard_for(
                         text,
                         None,
                         &|original, candidate| {
                             self.profile.preserves_redaction(original, candidate)
                         },
+                        &|entity_type| self.profile.can_act_on(entity_type),
                     )
                 })
             })
@@ -401,10 +402,12 @@ impl<'a> RedactionContext<'a> {
         holdback: usize,
     ) -> Result<(String, String), RedactError> {
         let cut = analyze_off_async_worker(|| {
-            self.engine
-                .stream_prefix_len(text, holdback, &|original, candidate| {
-                    self.profile.preserves_redaction(original, candidate)
-                })
+            self.engine.stream_prefix_len_for(
+                text,
+                holdback,
+                &|original, candidate| self.profile.preserves_redaction(original, candidate),
+                &|entity_type| self.profile.can_act_on(entity_type),
+            )
         })?;
         if cut == 0 {
             return Ok((String::new(), text.to_string()));
@@ -486,6 +489,7 @@ pub fn content_digest(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::policy::{EntityRule, PolicySet};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use token::Dek;
 
@@ -912,6 +916,202 @@ mod tests {
         };
         assert_eq!(mask_value("1234567890", &options), "12######90");
         assert_eq!(mask_value("abc", &options), "abc", "too short to mask");
+    }
+
+    /// A stand-in for the ONNX NER pass: counts every call and reports the
+    /// name, the city, and (optionally) an ORGANIZATION span that overlaps
+    /// the email address a pattern recognizer also finds.
+    #[derive(Debug)]
+    struct CountingNer {
+        calls: Arc<AtomicUsize>,
+        overlap_email: bool,
+    }
+
+    impl CountingNer {
+        fn install(engine: &mut AnalyzerEngine, overlap_email: bool) -> Arc<AtomicUsize> {
+            let calls = Arc::new(AtomicUsize::new(0));
+            engine
+                .recognizer_registry_mut()
+                .add_recognizer(Arc::new(Self {
+                    calls: calls.clone(),
+                    overlap_email,
+                }));
+            calls
+        }
+    }
+
+    impl redact_core::recognizers::Recognizer for CountingNer {
+        fn name(&self) -> &str {
+            "counting_ner"
+        }
+
+        fn is_model_backed(&self) -> bool {
+            true
+        }
+
+        fn supported_entities(&self) -> &[EntityType] {
+            &[
+                EntityType::Person,
+                EntityType::Location,
+                EntityType::Organization,
+            ]
+        }
+
+        fn analyze(&self, text: &str, _: &str) -> anyhow::Result<Vec<RecognizerResult>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut found = Vec::new();
+            for (marker, entity) in [
+                ("Ada Lovelace", EntityType::Person),
+                ("Paris", EntityType::Location),
+            ] {
+                if let Some(start) = text.find(marker) {
+                    found.push(RecognizerResult::new(
+                        entity,
+                        start,
+                        start + marker.len(),
+                        0.9,
+                        self.name(),
+                    ));
+                }
+            }
+            if self.overlap_email {
+                if let Some(start) = text.find("ada@example.com") {
+                    found.push(RecognizerResult::new(
+                        EntityType::Organization,
+                        start,
+                        start + "ada@example.com".len(),
+                        0.9,
+                        self.name(),
+                    ));
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    fn policy_profile(
+        default_action: EntityAction,
+        rules: impl IntoIterator<Item = (&'static str, EntityAction)>,
+    ) -> Profile {
+        let mut entities = BTreeMap::new();
+        for (name, action) in rules {
+            entities.insert(name.to_string(), EntityRule::new(action));
+        }
+        Profile {
+            default_action,
+            min_confidence: 0.4,
+            entities,
+            ..Profile::default()
+        }
+    }
+
+    #[test]
+    fn ner_is_skipped_when_the_profile_allows_every_entity_type_it_emits() {
+        let mut engine = engine();
+        let calls = CountingNer::install(&mut engine, false);
+        let profile = policy_profile(
+            EntityAction::Allow,
+            [("EMAIL_ADDRESS", EntityAction::Replace)],
+        );
+        let text = "Ada Lovelace wrote to ada@example.com from Paris";
+
+        let mut ctx = RedactionContext::new(&engine, &profile);
+        let out = ctx.redact(text).unwrap();
+        assert_eq!(out, "Ada Lovelace wrote to [EMAIL_ADDRESS] from Paris");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "NER ran although the profile allows every entity type it emits"
+        );
+        assert_eq!(ctx.outcome.redactions_applied, 1);
+
+        // The streaming cut point takes the same decision.
+        let mut ctx = RedactionContext::for_incremental_response(&engine, &profile);
+        let (head, tail) = ctx.redact_prefix(text, 0).unwrap();
+        let out = head + &ctx.redact(&tail).unwrap();
+        assert_eq!(out, "Ada Lovelace wrote to [EMAIL_ADDRESS] from Paris");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the incremental cut point ran NER"
+        );
+    }
+
+    #[test]
+    fn ner_runs_when_a_rule_acts_on_a_ner_entity() {
+        let mut engine = engine();
+        let calls = CountingNer::install(&mut engine, false);
+        let profile = policy_profile(EntityAction::Allow, [("PERSON", EntityAction::Replace)]);
+        let mut ctx = RedactionContext::new(&engine, &profile);
+        let out = ctx
+            .redact("Ada Lovelace wrote to ada@example.com from Paris")
+            .unwrap();
+        assert!(calls.load(Ordering::SeqCst) > 0, "NER was skipped");
+        assert_eq!(out, "[PERSON] wrote to ada@example.com from Paris");
+    }
+
+    #[test]
+    fn ner_runs_when_the_default_action_acts_on_ner_entities() {
+        let mut engine = engine();
+        let calls = CountingNer::install(&mut engine, false);
+        let profile = policy_profile(EntityAction::Replace, []);
+        let mut ctx = RedactionContext::new(&engine, &profile);
+        let out = ctx
+            .redact("Ada Lovelace wrote to ada@example.com from Paris")
+            .unwrap();
+        assert!(calls.load(Ordering::SeqCst) > 0, "NER was skipped");
+        assert_eq!(out, "[PERSON] wrote to [EMAIL_ADDRESS] from [LOCATION]");
+    }
+
+    #[test]
+    fn one_actionable_ner_entity_is_enough_to_run_ner() {
+        let mut engine = engine();
+        let calls = CountingNer::install(&mut engine, false);
+        let profile = policy_profile(EntityAction::Allow, [("LOCATION", EntityAction::Block)]);
+        let mut ctx = RedactionContext::new(&engine, &profile);
+        let text = "Ada Lovelace lives in Paris";
+        let out = ctx.redact(text).unwrap();
+        assert!(calls.load(Ordering::SeqCst) > 0, "NER was skipped");
+        assert_eq!(out, text);
+        assert_eq!(ctx.outcome.blocked_entities, vec!["LOCATION"]);
+        assert_eq!(
+            ctx.outcome.allowed, 1,
+            "the PERSON detection is still reported as allowed"
+        );
+    }
+
+    #[test]
+    fn remaining_findings_are_unchanged_when_ner_is_skipped() {
+        // With every NER entity type allowed, the recognizer is skipped, and
+        // the detections that remain - and their overlaps - must match the
+        // engine that never had a NER recognizer.
+        let profile = policy_profile(
+            EntityAction::Allow,
+            [
+                ("EMAIL_ADDRESS", EntityAction::Replace),
+                ("PHONE_NUMBER", EntityAction::Mask),
+            ],
+        );
+        let mut with_ner = engine();
+        let calls = CountingNer::install(&mut with_ner, true);
+        let plain = engine();
+        for text in [
+            "Ada Lovelace wrote to ada@example.com from Paris",
+            "Ada Lovelace, who lives in Paris, called 555-867-5309",
+            "Ada Lovelace ada@example.com 555-867-5309 Paris",
+        ] {
+            let mut expected = RedactionContext::new(&plain, &profile);
+            let want = expected.redact(text).unwrap();
+            let mut actual = RedactionContext::new(&with_ner, &profile);
+            let got = actual.redact(text).unwrap();
+            assert_eq!(got, want, "text: {text}");
+            assert_eq!(actual.outcome, expected.outcome, "text: {text}");
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the overlapping ORGANIZATION span means NER was called"
+        );
     }
 
     #[test]

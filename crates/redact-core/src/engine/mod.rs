@@ -120,15 +120,33 @@ impl AnalyzerEngine {
         language: Option<&str>,
         can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
     ) -> Result<AnalysisResult> {
+        self.analyze_with_replacement_guard_for(text, language, can_replace, &|_: &EntityType| true)
+    }
+
+    /// Analyze text with a policy guard, skipping model-backed recognizers
+    /// the caller cannot act on.
+    ///
+    /// `can_act` answers whether the caller's policy can act on an entity
+    /// type. A model-backed recognizer (for example the ONNX NER pass) is
+    /// skipped when `can_act` rejects every entity type it supports; pattern
+    /// recognizers always run. A recognizer runs as soon as one of its
+    /// entity types is accepted, so when in doubt it runs.
+    ///
+    /// # Errors
+    /// Returns an error if a recognizer cannot analyze the text.
+    pub fn analyze_with_replacement_guard_for(
+        &self,
+        text: &str,
+        language: Option<&str>,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+        can_act: &impl Fn(&EntityType) -> bool,
+    ) -> Result<AnalysisResult> {
         let start = Timer::new();
         let lang = language.unwrap_or(&self.default_language);
 
-        let detected_entities = self.recognizer_registry.analyze_with_replacement_guard(
-            text,
-            lang,
-            can_replace,
-            true,
-        )?;
+        let detected_entities = self
+            .recognizer_registry
+            .analyze_with_replacement_guard_for(text, lang, can_replace, true, can_act)?;
 
         let processing_time_ms = start.elapsed_ms();
 
@@ -158,16 +176,35 @@ impl AnalyzerEngine {
         holdback: usize,
         can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
     ) -> Result<usize> {
+        self.stream_prefix_len_for(text, holdback, can_replace, &|_: &EntityType| true)
+    }
+
+    /// Like [`Self::stream_prefix_len`], skipping model-backed recognizers
+    /// whose entity types `can_act` all reject (see
+    /// [`Self::analyze_with_replacement_guard_for`]).
+    ///
+    /// # Errors
+    /// Returns an error if a recognizer cannot analyze the text.
+    pub fn stream_prefix_len_for(
+        &self,
+        text: &str,
+        holdback: usize,
+        can_replace: &impl Fn(&RecognizerResult, &RecognizerResult) -> bool,
+        can_act: &impl Fn(&EntityType) -> bool,
+    ) -> Result<usize> {
         let mut cut = text.len().saturating_sub(holdback);
         if cut == 0 {
             return Ok(0);
         }
-        let winners = self.recognizer_registry.analyze_with_replacement_guard(
-            text,
-            &self.default_language,
-            can_replace,
-            false,
-        )?;
+        let winners = self
+            .recognizer_registry
+            .analyze_with_replacement_guard_for(
+                text,
+                &self.default_language,
+                can_replace,
+                false,
+                can_act,
+            )?;
         if let Some(hit) = winners.iter().find(|hit| hit.start < cut && cut < hit.end) {
             cut = hit.start;
         }
